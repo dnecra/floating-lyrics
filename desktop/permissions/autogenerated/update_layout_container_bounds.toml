@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-update-layout-container-bounds"
+description = "Enables the update_layout_container_bounds command without any pre-configured scope."
+commands.allow = ["update_layout_container_bounds"]
+
+[[permission]]
+identifier = "deny-update-layout-container-bounds"
+description = "Denies the update_layout_container_bounds command without any pre-configured scope."
+commands.deny = ["update_layout_container_bounds"]

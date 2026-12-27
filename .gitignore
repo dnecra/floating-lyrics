@@ -1,5 +1,8 @@
 # Rust
 /target
+/desktop/target
+**/*.rs.bk
+*.pdb
 
 # Svelte client (build output and dependencies only; source stays tracked)
 /client/node_modules

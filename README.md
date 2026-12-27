@@ -114,6 +114,7 @@ All configuration is optional and controlled through environment variables:
 │   └── lyrics-smtc/               # Media session source (Windows SMTC, replay, mock, stub)
 ├── client/                        # SvelteKit + Svelte 5 + TypeScript lyric UI (served at /lyrics/)
 │   └── src/lib/lyrics-frontend/   # Shared lyric components, settings/theme helpers, and sync store
+├── desktop/                       # Tauri 2 always-on-top desktop overlay wrapper (standalone Cargo package)
 ├── .github/workflows/release.yml  # Automated Windows release build, smoke test, and publishing
 └── THIRD_PARTY_NOTICES.md         # Third-party dictionary and library attributions
 ```
@@ -161,6 +162,24 @@ cargo test -p lyrics-romanization --no-default-features --features ja,zh
 ```powershell
 cargo test -p lyrics-smtc -- --ignored
 ```
+
+---
+
+## Desktop Overlay (`desktop/`)
+
+The always-on-top, click-through **Tauri 2** desktop overlay lives in [`desktop/`](desktop/) as a **standalone Cargo package** (separate `Cargo.toml`, `Cargo.lock`, and `panic = "abort"` release profile so it doesn't conflict with the server workspace's `panic = "unwind"` SMTC supervisor).
+
+- Supports transparent, borderless, always-on-top overlay with click-through (`Ctrl+Alt+L`), temporary interaction hold (`Alt+Shift+F`), hide-on-hover, monitor selection, and system tray controls.
+- Automatically downloads, verifies, launches, and updates `floating-lyrics-server.exe` from this repository's GitHub Releases (or connects to a remote server in `serverless` mode).
+
+```powershell
+# Run or build from desktop/
+cd desktop
+cargo tauri dev
+cargo tauri build
+```
+
+See [`desktop/README.md`](desktop/README.md) for full details on shortcuts, hot-reload dev workflow, serverless mode, and NSIS packaging.
 
 ---
 

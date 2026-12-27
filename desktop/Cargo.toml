@@ -1,0 +1,49 @@
+[package]
+name = "floating-lyrics-desktop"
+version = "2.0.0"
+description = "Minimal floating lyrics overlay"
+authors = ["necra"]
+edition = "2024"
+rust-version = "1.85"
+
+[[bin]]
+name = "floating-lyrics"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri-plugin-single-instance = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-opener = "2"
+ureq = { version = "3", features = ["json"] }
+sha2 = "0.10"
+
+[features]
+default = []
+# Skips server download/start and connects to one of the configured endpoints.
+serverless = []
+
+# Job object: the managed server dies with the app, even if the app is killed.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

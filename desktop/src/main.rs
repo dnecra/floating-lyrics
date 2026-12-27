@@ -1,0 +1,778 @@
+//! Minimal floating lyrics overlay.
+//!
+//! - An immersive, borderless, transparent, always-on-top overlay covering the
+//!   selected monitor's work area.
+//! - Click-through toggle (tray or `Ctrl+Alt+L`), temporary hold (`Alt+Shift+F`),
+//!   and latched Lyric Control mode.
+//! - Hide-on-hover over the rendered lyric region and song-info card.
+//! - Managed server lifecycle (download, instant launch, ETag-cached background
+//!   update, watchdog, Windows Job Object) in [`server`], plus a `serverless`
+//!   build feature for connecting to a remote server.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod candidate;
+mod hover;
+mod server;
+mod settings;
+mod topmost;
+mod tray;
+mod window;
+
+use std::net::{TcpStream, ToSocketAddrs};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::time::Duration;
+
+use tauri::{AppHandle, Manager, Url, WebviewWindow, webview::PageLoadEvent};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+
+const MAIN_WINDOW: &str = "main";
+
+/// Runs before every page load in the overlay webview so the document is
+/// transparent from the very first painted frame.
+const TRANSPARENT_BG_SCRIPT: &str = include_str!("../scripts/transparent-bg.js");
+
+/// Dev-only: Vite dev server URL loaded in debug builds when listening.
+const DEFAULT_DEV_URL: &str = "http://localhost:5173/lyrics/";
+
+/// v1's identifier and WebView profile folder: reused so localStorage lives at
+/// the same path as in Floating Lyrics v1.
+const V1_IDENTIFIER: &str = "com.necra.floatinglyrics.standalone";
+const V1_WEBVIEW_FOLDER: &str = "main-webview";
+/// Written after the one-time v1 -> v2 settings reset.
+const SETTINGS_RESET_MARKER: &str = "v2-settings-reset.done";
+
+/// Consolidated runtime state for the overlay window.
+struct OverlayState {
+    click_through: AtomicBool,
+    always_on_top: AtomicBool,
+    lyric_control_latched: AtomicBool,
+    hold_combo_down: AtomicBool,
+    selected_monitor_index: AtomicUsize,
+    nav_generation: AtomicU64,
+    revealed_generation: AtomicU64,
+    serverless_target: Mutex<Option<String>>,
+}
+
+static STATE: OverlayState = OverlayState {
+    click_through: AtomicBool::new(true),
+    always_on_top: AtomicBool::new(true),
+    lyric_control_latched: AtomicBool::new(false),
+    hold_combo_down: AtomicBool::new(false),
+    selected_monitor_index: AtomicUsize::new(0),
+    nav_generation: AtomicU64::new(0),
+    revealed_generation: AtomicU64::new(0),
+    serverless_target: Mutex::new(None),
+};
+
+pub(crate) fn serverless_mode() -> bool {
+    cfg!(feature = "serverless")
+}
+
+pub(crate) fn click_through_enabled() -> bool {
+    STATE.click_through.load(Ordering::SeqCst)
+}
+
+pub(crate) fn always_on_top_enabled() -> bool {
+    STATE.always_on_top.load(Ordering::SeqCst)
+}
+
+pub(crate) fn lyric_control_latched() -> bool {
+    STATE.lyric_control_latched.load(Ordering::SeqCst)
+}
+
+pub(crate) fn selected_monitor_index() -> usize {
+    STATE.selected_monitor_index.load(Ordering::SeqCst)
+}
+
+pub(crate) fn serverless_target() -> Option<String> {
+    STATE
+        .serverless_target
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone())
+}
+
+fn interaction_override_active() -> bool {
+    STATE.hold_combo_down.load(Ordering::SeqCst)
+        || STATE.lyric_control_latched.load(Ordering::SeqCst)
+}
+
+fn toggle_shortcut() -> Shortcut {
+    Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyL)
+}
+
+/// Hold `Alt+Shift+F` to temporarily give the mouse back without consuming the
+/// keys from the page. Only spawned on Windows where `GetAsyncKeyState` exists.
+#[cfg(target_os = "windows")]
+fn start_hold_guard(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut held = false;
+        loop {
+            std::thread::sleep(Duration::from_millis(16));
+            let down = hold_combo_down();
+            if down != held {
+                held = down;
+                STATE.hold_combo_down.store(held, Ordering::SeqCst);
+                set_hold_override(&app, interaction_override_active());
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn start_hold_guard(_app: AppHandle) {}
+
+#[cfg(target_os = "windows")]
+fn hold_combo_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_F, VK_MENU, VK_SHIFT,
+    };
+    let down = |key: u16| unsafe { GetAsyncKeyState(key as i32) } < 0;
+    down(VK_MENU) && down(VK_SHIFT) && down(VK_F)
+}
+
+/// `Alt+Shift+F` held, or tray Lyric Control latched: disable (or restore)
+/// click-through, suspend hover hiding, and notify the page.
+fn set_hold_override(app: &AppHandle, held: bool) {
+    hover::set_interaction_override(held);
+    let click_through = !held && click_through_enabled();
+    apply_click_through(app, click_through);
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = window.eval(format!(
+            "window.__floatingLyricsHold && window.__floatingLyricsHold({held});"
+        ));
+    }
+}
+
+pub(crate) fn set_lyric_control_latched(app: &AppHandle, enabled: bool) {
+    STATE.lyric_control_latched.store(enabled, Ordering::SeqCst);
+    if let Some(handles) = app.try_state::<tray::TrayHandles>() {
+        let _ = handles.lyric_control.set_checked(enabled);
+    }
+    set_hold_override(app, interaction_override_active());
+}
+
+fn main() {
+    let app = tauri::Builder::default()
+        // Must be registered first: a second launch exits immediately.
+        .plugin(tauri_plugin_single_instance::init(|_app, _args, _cwd| {}))
+        .plugin(tauri_plugin_opener::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    if *shortcut == toggle_shortcut() && event.state() == ShortcutState::Pressed {
+                        toggle_click_through(app);
+                    }
+                })
+                .build(),
+        )
+        .on_page_load(|webview, payload| {
+            if webview.label() != MAIN_WINDOW
+                || !matches!(payload.event(), PageLoadEvent::Finished)
+            {
+                return;
+            }
+            if is_server_url(payload.url()) {
+                let window = webview.window();
+                let current_gen = STATE.nav_generation.load(Ordering::SeqCst);
+                STATE
+                    .revealed_generation
+                    .store(current_gen, Ordering::SeqCst);
+                show_overlay(&window);
+                // Report the hover zones (lyric lines + song info), for hide-on-hover.
+                let _ = webview.eval(hover::LAYOUT_SCRIPT);
+                // Re-assert latched/key-held override after load.
+                set_hold_override(window.app_handle(), interaction_override_active());
+                // Sync tray checkmarks to the page's actual state.
+                tray::sync_page_toggles(window.app_handle());
+            } else {
+                hover::reset_layout();
+            }
+        })
+        .setup(|app| {
+            reset_v1_settings_once(app.handle());
+
+            let saved = settings::load(app.handle());
+            STATE
+                .selected_monitor_index
+                .store(saved.monitor_index, Ordering::SeqCst);
+            STATE
+                .always_on_top
+                .store(saved.always_on_top, Ordering::SeqCst);
+            hover::set_disabled(saved.disable_hover_hide);
+
+            let window = ensure_main_window(app.handle())?;
+            window::apply_visual_tweaks(&window);
+            window::set_click_through(&window, true);
+            fit_to_monitor(&window);
+            window::prepare(&window);
+            topmost::apply(&window, always_on_top_enabled());
+
+            // Single merged background guard for topmost z-order & monitor geometry.
+            topmost::start_overlay_guard(
+                window.clone(),
+                always_on_top_enabled,
+                |win| {
+                    if !is_fitted(win) {
+                        fit_to_monitor(win);
+                    }
+                },
+            );
+
+            // Re-assert topmost and refresh cached hover geometry on passive OS events.
+            let event_window = window.clone();
+            window.on_window_event(move |event| match event {
+                tauri::WindowEvent::Focused(_) => {
+                    topmost::apply(&event_window, always_on_top_enabled());
+                }
+                tauri::WindowEvent::Moved(_)
+                | tauri::WindowEvent::Resized(_)
+                | tauri::WindowEvent::ScaleFactorChanged { .. } => {
+                    hover::refresh_window_geometry(&event_window);
+                    topmost::apply(&event_window, always_on_top_enabled());
+                }
+                _ => {}
+            });
+
+            let _ = app.global_shortcut().register(toggle_shortcut());
+            start_hold_guard(app.handle().clone());
+            tray::build(app)?;
+            hover::start(window);
+
+            // Push server status changes directly into the tray (no 1s poller).
+            let status_handle = app.handle().clone();
+            server::set_status_hook(move |status| {
+                tray::update_server_status(&status_handle, status);
+            });
+
+            // Reload the page whenever a background update restarts the server.
+            let reload_handle = app.handle().clone();
+            server::set_restart_hook(move || go_live(&reload_handle));
+
+            // Offload server boot / download / probing from the UI thread.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || boot(&handle));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            hover::update_layout_container_bounds
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building the application");
+
+    app.run(|_app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            server::shutdown();
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Server lifecycle
+// ---------------------------------------------------------------------------
+
+fn boot(app: &AppHandle) {
+    if serverless_mode() {
+        boot_serverless(app);
+        return;
+    }
+
+    let data_dir = match app.path().app_data_dir() {
+        Ok(dir) => dir,
+        Err(error) => {
+            tray::set_tooltip(app, &format!("Lyrics server unavailable: {error}"));
+            return;
+        }
+    };
+    let report = |message: &str, _visible: bool| tray::set_tooltip(app, message);
+    match server::launch(&data_dir, &report) {
+        Ok(()) => {
+            go_live(app);
+            start_supervisor(app, data_dir);
+        }
+        Err(error) => {
+            eprintln!("failed to start the lyrics server: {error}");
+            tray::set_tooltip(app, &unavailable_message(&error));
+        }
+    }
+}
+
+fn boot_serverless(app: &AppHandle) {
+    let target = server::find_serverless_url();
+    if let Ok(mut slot) = STATE.serverless_target.lock() {
+        *slot = target.clone();
+    }
+    tray::update_server_status(app, &server::status());
+
+    match target {
+        Some(url) => go_live_at(app, url.parse().expect("valid serverless url")),
+        None => {
+            let tried = server::SERVERLESS_ENDPOINTS
+                .iter()
+                .map(|(host, port, path)| format!("http://{host}:{port}{path}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            tray::set_tooltip(
+                app,
+                &format!(
+                    "No lyrics server found. Tried:\n{tried}\nUse the tray icon -> Reconnect to try again."
+                ),
+            );
+        }
+    }
+}
+
+pub(crate) fn restart_server(app: &AppHandle) {
+    if serverless_mode() {
+        boot_serverless(app);
+        return;
+    }
+
+    let Ok(data_dir) = app.path().app_data_dir() else {
+        return;
+    };
+    tray::set_tooltip(app, "Restarting the lyrics server…");
+    let report = |message: &str, _visible: bool| tray::set_tooltip(app, message);
+    match server::restart(&data_dir, &report) {
+        Ok(()) => {
+            go_live(app);
+            start_supervisor(app, data_dir);
+        }
+        Err(error) => tray::set_tooltip(app, &unavailable_message(&error)),
+    }
+}
+
+fn start_supervisor(app: &AppHandle, data_dir: PathBuf) {
+    let app = app.clone();
+    server::supervise(data_dir, move |event| match event {
+        Ok(()) => go_live(&app),
+        Err(error) => tray::set_tooltip(&app, &unavailable_message(&error)),
+    });
+}
+
+fn unavailable_message(error: &str) -> String {
+    format!("Lyrics server unavailable: {error}\nUse the tray icon -> Restart server to try again.")
+}
+
+fn lyrics_url() -> Url {
+    format!(
+        "http://{}:{}{}",
+        server::HOST,
+        server::PORT,
+        server::LYRICS_PATH
+    )
+    .parse()
+    .expect("valid lyrics url")
+}
+
+/// Origin (`http://host:port`) used for REST API calls like `Change lyrics`.
+pub(crate) fn active_api_base() -> String {
+    if serverless_mode()
+        && let Some(target) = serverless_target()
+        && let Ok(url) = target.parse::<Url>()
+    {
+        return origin_of(&url);
+    }
+    format!("http://{}:{}", server::HOST, server::PORT)
+}
+
+/// URL opened in the user's normal browser when clicking the tray IP/URL entry.
+pub(crate) fn active_browser_url() -> String {
+    if serverless_mode()
+        && let Some(target) = serverless_target()
+    {
+        return target;
+    }
+    format!(
+        "http://{}:{}{}",
+        tray::detect_local_ipv4(),
+        server::PORT,
+        server::LYRICS_PATH
+    )
+}
+
+fn origin_of(url: &Url) -> String {
+    match url.port() {
+        Some(port) => format!(
+            "{}://{}:{port}",
+            url.scheme(),
+            url.host_str().unwrap_or(server::HOST)
+        ),
+        None => format!(
+            "{}://{}",
+            url.scheme(),
+            url.host_str().unwrap_or(server::HOST)
+        ),
+    }
+}
+
+/// The Vite dev server in debug builds, when one is listening.
+fn dev_url() -> Option<Url> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let raw =
+        std::env::var("FLOATING_LYRICS_DEV_URL").unwrap_or_else(|_| DEFAULT_DEV_URL.to_string());
+    if raw.trim().is_empty() {
+        return None;
+    }
+    let url: Url = raw.parse().ok()?;
+    address_reachable(&url).then_some(url)
+}
+
+fn address_reachable(url: &Url) -> bool {
+    let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else {
+        return false;
+    };
+    let Ok(addresses) = (host, port).to_socket_addrs() else {
+        return false;
+    };
+    addresses
+        .into_iter()
+        .any(|address| TcpStream::connect_timeout(&address, Duration::from_millis(300)).is_ok())
+}
+
+fn is_server_url(url: &Url) -> bool {
+    if let Some(dev) = dev_url()
+        && url.scheme() == dev.scheme()
+        && url.host_str() == dev.host_str()
+        && url.port_or_known_default() == dev.port_or_known_default()
+    {
+        return true;
+    }
+    if serverless_mode() {
+        let host = url.host_str().unwrap_or_default();
+        return (host == server::HOST && url.port() == Some(server::PORT))
+            || server::SERVERLESS_ENDPOINTS
+                .iter()
+                .any(|(candidate, _, _)| *candidate == host);
+    }
+    url.host_str() == Some(server::HOST) && url.port() == Some(server::PORT)
+}
+
+fn go_live(app: &AppHandle) {
+    match dev_url() {
+        Some(url) => go_live_at(app, url),
+        None => go_live_at(app, lyrics_url()),
+    }
+}
+
+fn go_live_at(app: &AppHandle, url: Url) {
+    tray::set_tooltip(app, "");
+    let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
+        return;
+    };
+    if !is_fitted(&window) {
+        fit_to_monitor(&window);
+    }
+
+    let generation = STATE.nav_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let _ = window.navigate(fresh_url(url));
+
+    // Fallback reveal only if `on_page_load` never arrives for this navigation;
+    // never overrides hover-hide alpha after a normal reveal.
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(10));
+        if STATE.revealed_generation.load(Ordering::SeqCst) < generation {
+            STATE
+                .revealed_generation
+                .store(generation, Ordering::SeqCst);
+            reveal(&window);
+        }
+    });
+}
+
+/// Appends a unique query parameter so WebView2's HTTP cache always fetches
+/// the latest `index.html` after a server update.
+fn fresh_url(mut url: Url) -> Url {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis())
+        .unwrap_or_default();
+    let nonce = format!("{millis}-{}", COUNTER.fetch_add(1, Ordering::SeqCst));
+    url.query_pairs_mut().append_pair("v", &nonce);
+    url
+}
+
+fn show_overlay(window: &tauri::Window<tauri::Wry>) {
+    if let Some(window) = window.get_webview_window(MAIN_WINDOW) {
+        reveal(&window);
+    }
+}
+
+fn reveal(window: &WebviewWindow) {
+    window::reveal(window);
+    window::set_click_through(
+        window,
+        click_through_enabled() && !interaction_override_active(),
+    );
+    topmost::apply(window, always_on_top_enabled());
+}
+
+// ---------------------------------------------------------------------------
+// WebView profile / v1 -> v2 migration
+// ---------------------------------------------------------------------------
+
+fn shared_webview_dir(app: &AppHandle) -> Option<PathBuf> {
+    let app_data = app.path().app_data_dir().ok()?;
+    let roaming = app_data.parent()?;
+    Some(roaming.join(V1_IDENTIFIER).join(V1_WEBVIEW_FOLDER))
+}
+
+fn reset_v1_settings_once(app: &AppHandle) {
+    let Ok(app_data) = app.path().app_data_dir() else {
+        return;
+    };
+    let Some(webview_dir) = shared_webview_dir(app) else {
+        return;
+    };
+    if let Err(error) = reset_local_storage(&app_data, &webview_dir) {
+        eprintln!("could not reset v1 local storage: {error}");
+    }
+}
+
+fn reset_local_storage(
+    app_data: &std::path::Path,
+    webview_dir: &std::path::Path,
+) -> Result<(), String> {
+    let marker = app_data.join(SETTINGS_RESET_MARKER);
+    if marker.exists() {
+        return Ok(());
+    }
+    let local_storage = webview_dir
+        .join("EBWebView")
+        .join("Default")
+        .join("Local Storage");
+    if local_storage.exists() {
+        std::fs::remove_dir_all(&local_storage).map_err(|error| error.to_string())?;
+    }
+    std::fs::create_dir_all(app_data).map_err(|error| error.to_string())?;
+    std::fs::write(&marker, "2.0.0\n").map_err(|error| error.to_string())
+}
+
+fn ensure_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        return Ok(window);
+    }
+
+    let window_config = app
+        .config()
+        .app
+        .windows
+        .first()
+        .expect("main window config must exist");
+    let mut builder = tauri::WebviewWindowBuilder::from_config(app, window_config)?
+        .initialization_script(TRANSPARENT_BG_SCRIPT);
+    if let Some(data_dir) = shared_webview_dir(app) {
+        builder = builder.data_directory(data_dir);
+    }
+    builder.build()
+}
+
+// ---------------------------------------------------------------------------
+// Overlay controls & JS eval helpers
+// ---------------------------------------------------------------------------
+
+fn apply_click_through(app: &AppHandle, enabled: bool) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        window::set_click_through(&window, enabled);
+        topmost::apply(&window, always_on_top_enabled());
+    }
+}
+
+fn set_click_through(app: &AppHandle, enabled: bool) {
+    STATE.click_through.store(enabled, Ordering::SeqCst);
+    apply_click_through(app, enabled && !interaction_override_active());
+    if let Some(handles) = app.try_state::<tray::TrayHandles>() {
+        let _ = handles.click_through.set_checked(enabled);
+    }
+}
+
+pub(crate) fn toggle_click_through(app: &AppHandle) {
+    set_click_through(app, !click_through_enabled());
+}
+
+pub(crate) fn set_always_on_top(app: &AppHandle, enabled: bool) {
+    STATE.always_on_top.store(enabled, Ordering::SeqCst);
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        topmost::apply(&window, enabled);
+    }
+    if let Some(handles) = app.try_state::<tray::TrayHandles>() {
+        let _ = handles.always_on_top.set_checked(enabled);
+    }
+    save_overlay_settings(app);
+}
+
+pub(crate) fn save_overlay_settings(app: &AppHandle) {
+    settings::save(
+        app,
+        &settings::OverlaySettings {
+            monitor_index: selected_monitor_index(),
+            always_on_top: always_on_top_enabled(),
+            disable_hover_hide: hover::disabled(),
+        },
+    );
+}
+
+pub(crate) fn eval_json(
+    app: &AppHandle,
+    script: &str,
+    then: impl Fn(&AppHandle, Option<serde_json::Value>) + Send + 'static,
+) {
+    let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
+        return;
+    };
+    let app = app.clone();
+    let _ = window.eval_with_callback(script, move |result| {
+        let value = serde_json::from_str::<serde_json::Value>(&result).ok();
+        then(&app, value);
+    });
+}
+
+pub(crate) fn eval_bool(
+    app: &AppHandle,
+    script: &str,
+    then: impl Fn(&AppHandle, Option<bool>) + Send + 'static,
+) {
+    eval_json(app, script, move |app, value| {
+        then(app, value.and_then(|v| v.as_bool()));
+    });
+}
+
+pub(crate) fn set_candidate_pending(app: &AppHandle, pending: bool) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = window.eval(format!(
+            "window.__floatingLyricsCandidatePending && window.__floatingLyricsCandidatePending({pending});"
+        ));
+    }
+}
+
+fn target_monitor(window: &WebviewWindow) -> Option<tauri::Monitor> {
+    let selected = selected_monitor_index();
+    if let Ok(monitors) = window.app_handle().available_monitors()
+        && let Some(monitor) = monitors.get(selected)
+    {
+        return Some(monitor.clone());
+    }
+    window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten())
+}
+
+fn fit_to_monitor(window: &WebviewWindow) -> bool {
+    let Some(monitor) = target_monitor(window) else {
+        return false;
+    };
+    let work_area = monitor.work_area();
+    let _ = window.set_position(work_area.position);
+    let _ = window.set_size(work_area.size);
+    hover::refresh_window_geometry(window);
+    true
+}
+
+fn is_fitted(window: &WebviewWindow) -> bool {
+    let (Some(monitor), Ok(size), Ok(position)) = (
+        target_monitor(window),
+        window.outer_size(),
+        window.outer_position(),
+    ) else {
+        return true;
+    };
+    let work_area = monitor.work_area();
+    let close = |a: i64, b: i64| (a - b).abs() <= 2;
+    close(size.width as i64, work_area.size.width as i64)
+        && close(size.height as i64, work_area.size.height as i64)
+        && close(position.x as i64, work_area.position.x as i64)
+        && close(position.y as i64, work_area.position.y as i64)
+}
+
+pub(crate) fn select_monitor(app: &AppHandle, index: usize) {
+    STATE.selected_monitor_index.store(index, Ordering::SeqCst);
+    save_overlay_settings(app);
+
+    if let Some(handles) = app.try_state::<tray::TrayHandles>() {
+        for (item_index, item) in handles.monitors.iter().enumerate() {
+            let _ = item.set_checked(item_index == index);
+        }
+    }
+
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        fit_to_monitor(&window);
+        topmost::apply(&window, always_on_top_enabled());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "fl-new-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn origin_extraction_keeps_scheme_host_and_port() {
+        let url: Url = "http://192.168.1.101:1312/lyrics/".parse().unwrap();
+        assert_eq!(origin_of(&url), "http://192.168.1.101:1312");
+        let default_port: Url = "http://example.com/lyrics/".parse().unwrap();
+        assert_eq!(origin_of(&default_port), "http://example.com");
+    }
+
+    #[test]
+    fn fresh_url_keeps_the_path_and_is_never_repeated() {
+        let url: Url = "http://127.0.0.1:1312/lyrics/".parse().unwrap();
+        let first = fresh_url(url.clone());
+        let second = fresh_url(url);
+        assert_eq!(first.path(), "/lyrics/");
+        assert_eq!(first.host_str(), Some("127.0.0.1"));
+        assert!(first.query().unwrap_or_default().starts_with("v="));
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn v1_local_storage_is_reset_once() {
+        let app_data = temp_dir("appdata");
+        let webview = temp_dir("webview");
+        let storage = webview
+            .join("EBWebView")
+            .join("Default")
+            .join("Local Storage")
+            .join("leveldb");
+        std::fs::create_dir_all(&storage).unwrap();
+        std::fs::write(storage.join("000003.log"), b"v1 settings").unwrap();
+
+        reset_local_storage(&app_data, &webview).unwrap();
+        assert!(
+            !webview
+                .join("EBWebView")
+                .join("Default")
+                .join("Local Storage")
+                .exists()
+        );
+        assert!(app_data.join(SETTINGS_RESET_MARKER).exists());
+
+        // A second run must leave storage written by v2 untouched.
+        std::fs::create_dir_all(&storage).unwrap();
+        std::fs::write(storage.join("000004.log"), b"v2 settings").unwrap();
+        reset_local_storage(&app_data, &webview).unwrap();
+        assert!(storage.join("000004.log").exists());
+
+        let _ = std::fs::remove_dir_all(&app_data);
+        let _ = std::fs::remove_dir_all(&webview);
+    }
+}
