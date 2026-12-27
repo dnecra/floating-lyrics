@@ -47,11 +47,37 @@ const RELEASE_OWNER: &str = "dnecra";
 const RELEASE_REPO: &str = "floating-lyrics";
 const API_BASE: &str = "https://api.github.com";
 
-/// Asset picked when the release has several `.exe` files; otherwise the first.
+/// Asset picked when the release has several matching files.
+#[cfg(target_os = "windows")]
 const PREFERRED_ASSET_NAME: &str = "floating-lyrics-server.exe";
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const PREFERRED_ASSET_NAME: &str = "floating-lyrics-server-macos-arm64";
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+const PREFERRED_ASSET_NAME: &str = "floating-lyrics-server-macos-x64";
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const PREFERRED_ASSET_NAME: &str = "floating-lyrics-server-linux-x64";
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const PREFERRED_ASSET_NAME: &str = "floating-lyrics-server-linux-arm64";
+#[cfg(not(any(
+    target_os = "windows",
+    all(target_os = "macos", any(target_arch = "aarch64", target_arch = "x86_64")),
+    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
+)))]
+const PREFERRED_ASSET_NAME: &str = "floating-lyrics-server";
+
+#[cfg(target_os = "windows")]
 const RELEASE_ASSET_SUFFIX: &str = ".exe";
+#[cfg(target_os = "macos")]
+const FALLBACK_ASSET_NAMES: &[&str] = &["floating-lyrics-server-macos-universal"];
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const FALLBACK_ASSET_NAMES: &[&str] = &[];
+
 /// Name of the executable on disk under `<app data>/server-bin/`.
+#[cfg(target_os = "windows")]
 const SERVER_EXE_NAME: &str = "floating-lyrics-server.exe";
+#[cfg(not(target_os = "windows"))]
+const SERVER_EXE_NAME: &str = "floating-lyrics-server";
+
 /// File names older versions installed the server under; removed on install.
 const LEGACY_SERVER_EXE_NAMES: &[&str] = &["lyrics-server-x64.exe"];
 
@@ -553,7 +579,7 @@ fn install_first_time(p: &Paths, api_base: &str) -> Result<(), String> {
 fn install_release(p: &Paths, release: &ResolvedRelease) -> Result<(), String> {
     fs::create_dir_all(&p.bin_dir).map_err(|e| e.to_string())?;
     set_phase(Phase::Downloading, Some(release.tag.clone()));
-    let part = p.exe.with_extension("exe.part");
+    let part = p.bin_dir.join(format!("{SERVER_EXE_NAME}.part"));
     download_asset(&release.asset, &part)?;
     set_phase(Phase::Installing, Some(release.tag.clone()));
     replace_file(&part, &p.exe)?;
@@ -640,7 +666,7 @@ fn stage_update(p: &Paths, api_base: &str) -> Result<Option<String>, String> {
 
     fs::create_dir_all(&p.bin_dir).map_err(|e| e.to_string())?;
     set_phase(Phase::Downloading, Some(release.tag.clone()));
-    let part = p.staged.with_extension("new.part");
+    let part = p.bin_dir.join(format!("{SERVER_EXE_NAME}.new.part"));
     download_asset(&release.asset, &part)?;
     replace_file(&part, &p.staged)?;
 
@@ -790,22 +816,12 @@ fn resolve_latest_release(
         .read_json()
         .map_err(|e| ResolveError::Other(format!("failed to parse the server release: {e}")))?;
 
-    let is_exe = |asset: &&ReleaseAsset| {
-        asset
-            .name
-            .to_ascii_lowercase()
-            .ends_with(RELEASE_ASSET_SUFFIX)
-    };
-    let asset = release
-        .assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case(PREFERRED_ASSET_NAME))
-        .or_else(|| release.assets.iter().find(is_exe))
+    let asset = select_release_asset(&release.assets)
         .cloned()
         .ok_or_else(|| {
             ResolveError::NoAsset(format!(
                 "release {} has no {} asset",
-                release.tag_name, RELEASE_ASSET_SUFFIX
+                release.tag_name, PREFERRED_ASSET_NAME
             ))
         })?;
 
@@ -816,8 +832,76 @@ fn resolve_latest_release(
     }))
 }
 
+fn select_release_asset(assets: &[ReleaseAsset]) -> Option<&ReleaseAsset> {
+    if let Some(preferred) = assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(PREFERRED_ASSET_NAME))
+    {
+        return Some(preferred);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        assets.iter().find(|asset| {
+            asset
+                .name
+                .to_ascii_lowercase()
+                .ends_with(RELEASE_ASSET_SUFFIX)
+        })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        FALLBACK_ASSET_NAMES.iter().find_map(|fallback| {
+            assets
+                .iter()
+                .find(|a| a.name.eq_ignore_ascii_case(fallback))
+        })
+    }
+}
+
+fn is_valid_executable_header(header: &[u8]) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        header.starts_with(b"MZ")
+    }
+    #[cfg(target_os = "linux")]
+    {
+        header.starts_with(b"\x7fELF")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Mach-O 64-bit LE/BE and Universal/Fat binary magics.
+        header.starts_with(&[0xCF, 0xFA, 0xED, 0xFE])
+            || header.starts_with(&[0xFE, 0xED, 0xFA, 0xCF])
+            || header.starts_with(&[0xCA, 0xFE, 0xBA, 0xBE])
+            || header.starts_with(&[0xBE, 0xBA, 0xFE, 0xCA])
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    {
+        !header.is_empty()
+    }
+}
+
+fn invalid_executable_message(asset_name: &str) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        format!("{asset_name} is not a Windows executable")
+    }
+    #[cfg(target_os = "linux")]
+    {
+        format!("{asset_name} is not a Linux ELF executable")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        format!("{asset_name} is not a macOS Mach-O executable")
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    {
+        format!("{asset_name} is not a valid executable")
+    }
+}
+
 /// Streams the asset to `part`, verifying size, sha256 (when GitHub provides
-/// one) and that it looks like a Windows executable. Removes `part` on failure.
+/// one) and that it looks like a native executable. Removes `part` on failure.
 fn download_asset(asset: &ReleaseAsset, part: &Path) -> Result<(), String> {
     let result = download_asset_inner(asset, part);
     if result.is_err() {
@@ -845,8 +929,8 @@ fn download_asset_inner(asset: &ReleaseAsset, part: &Path) -> Result<(), String>
         if read == 0 {
             break;
         }
-        if total == 0 && !buffer[..read].starts_with(b"MZ") {
-            return Err(format!("{} is not a Windows executable", asset.name));
+        if total == 0 && !is_valid_executable_header(&buffer[..read]) {
+            return Err(invalid_executable_message(&asset.name));
         }
         hasher.update(&buffer[..read]);
         file.write_all(&buffer[..read]).map_err(|e| e.to_string())?;
@@ -877,6 +961,12 @@ fn download_asset_inner(asset: &ReleaseAsset, part: &Path) -> Result<(), String>
         if !actual.eq_ignore_ascii_case(expected) {
             return Err(format!("{} failed its sha256 check", asset.name));
         }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(part, fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("cannot mark {} executable: {e}", part.display()))?;
     }
     Ok(())
 }
@@ -916,6 +1006,19 @@ fn spawn_server(p: &Paths) -> Result<(), String> {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        // Mirror the Windows Job Object: ask the kernel to send SIGTERM to the
+        // managed server if the parent wrapper exits unexpectedly.
+        unsafe {
+            command.pre_exec(|| {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                Ok(())
+            });
+        }
     }
 
     let child = command
@@ -1016,7 +1119,37 @@ fn process_exe_path(pid: u32) -> Option<PathBuf> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn process_exe_path(pid: u32) -> Option<PathBuf> {
+    fs::read_link(format!("/proc/{pid}/exe")).ok()
+}
+
+#[cfg(target_os = "macos")]
+fn process_exe_path(pid: u32) -> Option<PathBuf> {
+    unsafe extern "C" {
+        fn proc_pidpath(
+            pid: libc::c_int,
+            buffer: *mut libc::c_void,
+            buffersize: u32,
+        ) -> libc::c_int;
+    }
+
+    let mut buffer = [0u8; 4096];
+    let len = unsafe {
+        proc_pidpath(
+            pid as libc::c_int,
+            buffer.as_mut_ptr() as *mut libc::c_void,
+            buffer.len() as u32,
+        )
+    };
+    if len <= 0 {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&buffer[..len as usize]);
+    Some(PathBuf::from(path.as_ref()))
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn process_exe_path(_pid: u32) -> Option<PathBuf> {
     None
 }
@@ -1041,7 +1174,31 @@ fn terminate_process(pid: u32) -> bool {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn terminate_process(pid: u32) -> bool {
+    let raw_pid = pid as libc::pid_t;
+    if raw_pid <= 1 {
+        return false;
+    }
+    if unsafe { libc::kill(raw_pid, libc::SIGTERM) } != 0 {
+        return false;
+    }
+    let started = Instant::now();
+    let mut escalated = false;
+    while started.elapsed() < Duration::from_secs(5) {
+        if unsafe { libc::kill(raw_pid, 0) } != 0 {
+            return true;
+        }
+        if !escalated && started.elapsed() >= Duration::from_secs(3) {
+            let _ = unsafe { libc::kill(raw_pid, libc::SIGKILL) };
+            escalated = true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+
+#[cfg(not(any(windows, unix)))]
 fn terminate_process(_pid: u32) -> bool {
     false
 }
@@ -1237,9 +1394,26 @@ mod tests {
     }
 
     fn fake_exe(len: usize) -> Vec<u8> {
-        let mut data = vec![7u8; len];
-        data[0] = b'M';
-        data[1] = b'Z';
+        let mut data = vec![7u8; len.max(4)];
+        #[cfg(target_os = "windows")]
+        {
+            data[0] = b'M';
+            data[1] = b'Z';
+        }
+        #[cfg(target_os = "linux")]
+        {
+            data[0] = 0x7f;
+            data[1] = b'E';
+            data[2] = b'L';
+            data[3] = b'F';
+        }
+        #[cfg(target_os = "macos")]
+        {
+            data[0] = 0xCF;
+            data[1] = 0xFA;
+            data[2] = 0xED;
+            data[3] = 0xFE;
+        }
         data
     }
 
@@ -1250,7 +1424,7 @@ mod tests {
         format!(
             "{{\"tag_name\":\"{tag}\",\"assets\":[\
              {{\"id\":1,\"name\":\"floating-lyrics-server.7z\",\"size\":5,\"browser_download_url\":\"{base}/x.7z\"}},\
-             {{\"id\":{id},\"name\":\"floating-lyrics-server.exe\",\"size\":{},\"browser_download_url\":\"{base}/exe\"{digest}}}]}}",
+             {{\"id\":{id},\"name\":\"{PREFERRED_ASSET_NAME}\",\"size\":{},\"browser_download_url\":\"{base}/exe\"{digest}}}]}}",
             exe.len()
         )
         .into_bytes()
@@ -1330,7 +1504,7 @@ mod tests {
         let record = read_record(&p.record);
         assert_eq!(record.installed_version.as_deref(), Some("v2.0.1"));
         assert_eq!(record.installed_asset_id, Some(42));
-        assert!(!p.exe.with_extension("exe.part").exists());
+        assert!(!p.bin_dir.join(format!("{SERVER_EXE_NAME}.part")).exists());
     }
 
     fn serve_on(
@@ -1444,7 +1618,7 @@ mod tests {
         let error = install_first_time(&p, &base).unwrap_err();
         assert!(error.contains("sha256"), "{error}");
         assert!(!p.exe.exists());
-        assert!(!p.exe.with_extension("exe.part").exists());
+        assert!(!p.bin_dir.join(format!("{SERVER_EXE_NAME}.part")).exists());
     }
 
     #[test]
@@ -1454,7 +1628,7 @@ mod tests {
         let dir = temp_dir("notexe");
         let p = paths(&dir);
         let error = install_first_time(&p, &base).unwrap_err();
-        assert!(error.contains("not a Windows executable"), "{error}");
+        assert!(error.contains("executable"), "{error}");
         assert!(!p.exe.exists());
     }
 
@@ -1580,12 +1754,14 @@ mod tests {
 
         // 2. A working server (binds HOST:PORT from the environment) becomes ready.
         write_exe(
-            "#!/usr/bin/env python3\nimport os,http.server\n\
+            "#!/usr/bin/env python3\nimport os,http.server,socketserver\n\
+             class S(http.server.HTTPServer):\n\
+             \tdef server_bind(self):\n\t\tsocketserver.TCPServer.server_bind(self)\n\t\tself.server_name='localhost';self.server_port=self.server_address[1]\n\
              class H(http.server.BaseHTTPRequestHandler):\n\
              \tdef do_HEAD(s):\n\t\ts.send_response(200 if s.path=='/lyrics/' else 404);s.end_headers()\n\
              \tdo_GET=do_HEAD\n\
              \tdef log_message(s,*a):pass\n\
-             http.server.HTTPServer((os.environ['HOST'],int(os.environ['PORT'])),H).serve_forever()\n",
+             S((os.environ['HOST'],int(os.environ['PORT'])),H).serve_forever()\n",
         );
         spawn_server(&p).unwrap();
         wait_until_ready(Duration::from_secs(10)).unwrap();
@@ -1593,14 +1769,22 @@ mod tests {
 
         // 3. The watchdog notices a killed server and brings it back, even when
         //    the first restart attempt itself fails (flag file => fail once).
-        let good = fs::read_to_string(&p.exe).unwrap();
         let flag = dir.join("failed-once");
         let flaky = format!(
-            "#!/bin/sh\nif [ ! -f '{}' ]; then touch '{}'; exit 1; fi\n\
-             PYTHON_SCRIPT=$(mktemp)\ncat > \"$PYTHON_SCRIPT\" <<'PYEOF'\n{}\nPYEOF\nexec python3 \"$PYTHON_SCRIPT\"\n",
-            flag.display(),
-            flag.display(),
-            good.trim_start_matches("#!/usr/bin/env python3\n")
+            "#!/usr/bin/env python3\n\
+             import os, sys, pathlib, http.server, socketserver\n\
+             flag = pathlib.Path({flag_path:?})\n\
+             if not flag.exists():\n\
+             \tflag.touch()\n\
+             \tsys.exit(1)\n\
+             class S(http.server.HTTPServer):\n\
+             \tdef server_bind(self):\n\t\tsocketserver.TCPServer.server_bind(self)\n\t\tself.server_name='localhost';self.server_port=self.server_address[1]\n\
+             class H(http.server.BaseHTTPRequestHandler):\n\
+             \tdef do_HEAD(s):\n\t\ts.send_response(200 if s.path=='/lyrics/' else 404);s.end_headers()\n\
+             \tdo_GET=do_HEAD\n\
+             \tdef log_message(s,*a):pass\n\
+             S((os.environ['HOST'],int(os.environ['PORT'])),H).serve_forever()\n",
+            flag_path = flag.to_string_lossy()
         );
         let tmp = dir.join("flaky.tmp");
         fs::write(&tmp, flaky).unwrap();
@@ -1617,7 +1801,10 @@ mod tests {
             child.kill().unwrap();
             child.wait().unwrap();
         }
-        let event = rx.recv_timeout(Duration::from_secs(40)).expect("watchdog event");
+        let event = rx.recv_timeout(Duration::from_secs(40)).unwrap_or_else(|e| {
+            let log = fs::read_to_string(p.log_dir.join("server.log")).unwrap_or_default();
+            panic!("watchdog event: {e}\nserver.log:\n{log}");
+        });
         assert!(event.is_ok(), "{event:?}");
         assert!(flag.exists(), "the first restart attempt should have failed");
         assert!(probe());

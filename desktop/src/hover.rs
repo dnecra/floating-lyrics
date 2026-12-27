@@ -166,7 +166,12 @@ fn run(window: &WebviewWindow) {
             continue;
         }
 
-        let inside = match cursor_position() {
+        let scale = WINDOW_GEOMETRY
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .map(|(_, _, scale)| scale)
+            .unwrap_or(1.0);
+        let inside = match cursor_position(scale) {
             None => false,
             Some(pos) => {
                 let rev = GEOMETRY_REV.load(Ordering::Acquire);
@@ -273,7 +278,7 @@ fn alpha(step: u32) -> u8 {
 }
 
 #[cfg(target_os = "windows")]
-fn cursor_position() -> Option<(i32, i32)> {
+fn cursor_position(_scale: f64) -> Option<(i32, i32)> {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
@@ -281,8 +286,88 @@ fn cursor_position() -> Option<(i32, i32)> {
     (unsafe { GetCursorPos(&mut point) } != 0).then_some((point.x, point.y))
 }
 
-#[cfg(not(target_os = "windows"))]
-fn cursor_position() -> Option<(i32, i32)> {
+#[cfg(target_os = "macos")]
+fn cursor_position(scale: f64) -> Option<(i32, i32)> {
+    use core_graphics::event::CGEvent;
+    use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+
+    let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState).ok()?;
+    let event = CGEvent::new(source).ok()?;
+    let loc = event.location();
+    let factor = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    Some(((loc.x * factor).round() as i32, (loc.y * factor).round() as i32))
+}
+
+#[cfg(target_os = "linux")]
+fn cursor_position(_scale: f64) -> Option<(i32, i32)> {
+    use std::cell::RefCell;
+
+    struct X11Cursor {
+        xlib: x11_dl::xlib::Xlib,
+        display: *mut x11_dl::xlib::Display,
+        root: x11_dl::xlib::Window,
+    }
+
+    impl Drop for X11Cursor {
+        fn drop(&mut self) {
+            if !self.display.is_null() {
+                unsafe {
+                    (self.xlib.XCloseDisplay)(self.display);
+                }
+            }
+        }
+    }
+
+    thread_local! {
+        static X11: RefCell<Option<Option<X11Cursor>>> = const { RefCell::new(None) };
+    }
+
+    X11.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let cursor = slot.get_or_insert_with(|| {
+            let xlib = x11_dl::xlib::Xlib::open().ok()?;
+            let display = unsafe { (xlib.XOpenDisplay)(std::ptr::null()) };
+            if display.is_null() {
+                return None;
+            }
+            let root = unsafe { (xlib.XDefaultRootWindow)(display) };
+            Some(X11Cursor {
+                xlib,
+                display,
+                root,
+            })
+        });
+        let ctx = cursor.as_ref()?;
+        let mut root_ret = 0;
+        let mut child_ret = 0;
+        let mut root_x = 0;
+        let mut root_y = 0;
+        let mut win_x = 0;
+        let mut win_y = 0;
+        let mut mask = 0;
+        let ok = unsafe {
+            (ctx.xlib.XQueryPointer)(
+                ctx.display,
+                ctx.root,
+                &mut root_ret,
+                &mut child_ret,
+                &mut root_x,
+                &mut root_y,
+                &mut win_x,
+                &mut win_y,
+                &mut mask,
+            )
+        };
+        (ok != 0).then_some((root_x, root_y))
+    })
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+fn cursor_position(_scale: f64) -> Option<(i32, i32)> {
     None
 }
 

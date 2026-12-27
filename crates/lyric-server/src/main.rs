@@ -129,13 +129,35 @@ fn source_description(spec: Option<&str>) -> String {
         Some(value) => value.to_string(),
         #[cfg(windows)]
         None => "in-process Windows SMTC".to_string(),
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        None => "in-process Linux MPRIS (D-Bus)".to_string(),
+        #[cfg(target_os = "macos")]
+        None => "in-process macOS Now Playing".to_string(),
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         None => "stub (no SMTC on this platform)".to_string(),
     }
 }
 
 async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = async {
+                if let Some(ref mut s) = sigterm {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 /// Reads bridge payloads on a dedicated OS thread and feeds the song state.
@@ -158,9 +180,9 @@ fn spawn_smtc_pump(state: Arc<AppState>, source_spec: Option<String>) {
                 if produced > 0 {
                     attempts = 0;
                 }
-                // Replay/stub sources are finite; the live Windows source is
-                // restarted with the Node bridge's 3s x 2^n backoff (cap 30s).
-                if explicit || cfg!(not(windows)) {
+                // Replay/stub sources are finite; live OS sources restart with
+                // the Node bridge's 3s x 2^n backoff (cap 30s).
+                if explicit || cfg!(not(any(windows, target_os = "linux", target_os = "macos"))) {
                     return;
                 }
                 let delay = (3000u64.saturating_mul(2u64.saturating_pow(attempts.min(4)))).min(30_000);

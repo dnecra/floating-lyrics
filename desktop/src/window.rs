@@ -31,8 +31,29 @@ pub fn set_alpha(window: &WebviewWindow, alpha: u8) {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
-pub fn set_alpha(_window: &WebviewWindow, _alpha: u8) {}
+#[cfg(target_os = "macos")]
+pub fn set_alpha(window: &WebviewWindow, alpha: u8) {
+    use objc2_app_kit::NSWindow;
+
+    let value = alpha as f64 / 255.0;
+    let win = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        if let Ok(ns_window_ptr) = win.ns_window() {
+            unsafe {
+                let ns_window = &*(ns_window_ptr as *const NSWindow);
+                ns_window.setAlphaValue(value);
+            }
+        }
+    });
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub fn set_alpha(window: &WebviewWindow, alpha: u8) {
+    let opacity = (alpha as f64 / 255.0).clamp(0.0, 1.0);
+    let _ = window.eval(format!(
+        "document.documentElement.style.opacity='{opacity:.3}';"
+    ));
+}
 
 /// Click-through via the window's extended style, like [`set_alpha`].
 ///
@@ -65,7 +86,9 @@ pub fn set_click_through(window: &WebviewWindow, enabled: bool) {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn set_click_through(_window: &WebviewWindow, _enabled: bool) {}
+pub fn set_click_through(window: &WebviewWindow, enabled: bool) {
+    let _ = window.set_ignore_cursor_events(enabled);
+}
 
 /// True when the OS has the overlay mapped on screen. Uses the real window
 /// state instead of tao's cached flags, because [`prepare`] shows the window
@@ -160,5 +183,24 @@ pub fn apply_visual_tweaks(window: &WebviewWindow) {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+pub fn apply_visual_tweaks(window: &WebviewWindow) {
+    use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior};
+
+    let win = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        if let Ok(ns_window_ptr) = win.ns_window() {
+            unsafe {
+                let ns_window = &*(ns_window_ptr as *const NSWindow);
+                let behavior = NSWindowCollectionBehavior::CanJoinAllSpaces
+                    | NSWindowCollectionBehavior::Stationary
+                    | NSWindowCollectionBehavior::IgnoresCycle;
+                ns_window.setCollectionBehavior(behavior);
+                ns_window.setHasShadow(false);
+            }
+        }
+    });
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub fn apply_visual_tweaks(_window: &WebviewWindow) {}

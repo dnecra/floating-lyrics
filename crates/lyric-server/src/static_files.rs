@@ -472,17 +472,27 @@ mod tests {
 
     #[test]
     fn containment_blocks_traversal() {
-        let root = PathBuf::from("C:\\public");
-        assert!(is_within(&root, &PathBuf::from("C:\\public\\a\\b")));
-        assert!(!is_within(&root, &PathBuf::from("C:\\other")));
-        assert!(!is_within(&root, &PathBuf::from("C:\\public\\..\\other")));
+        let base = if cfg!(windows) {
+            PathBuf::from("C:\\")
+        } else {
+            PathBuf::from("/")
+        };
+        let root = base.join("public");
+        assert!(is_within(&root, &root.join("a").join("b")));
+        assert!(!is_within(&root, &base.join("other")));
+        assert!(!is_within(&root, &root.join("..").join("other")));
     }
 
     #[test]
     fn lexical_normalization_handles_parent_segments() {
+        let base = if cfg!(windows) {
+            PathBuf::from("C:\\")
+        } else {
+            PathBuf::from("/")
+        };
         assert_eq!(
-            lexical_normalize(Path::new("C:\\a\\b\\..\\c")),
-            PathBuf::from("C:\\a\\c")
+            lexical_normalize(&base.join("a").join("b").join("..").join("c")),
+            base.join("a").join("c")
         );
     }
 
