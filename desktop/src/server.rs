@@ -1754,12 +1754,14 @@ mod tests {
 
         // 2. A working server (binds HOST:PORT from the environment) becomes ready.
         write_exe(
-            "#!/usr/bin/env python3\nimport os,http.server\n\
+            "#!/usr/bin/env python3\nimport os,http.server,socketserver\n\
+             class S(http.server.HTTPServer):\n\
+             \tdef server_bind(self):\n\t\tsocketserver.TCPServer.server_bind(self)\n\t\tself.server_name='localhost';self.server_port=self.server_address[1]\n\
              class H(http.server.BaseHTTPRequestHandler):\n\
              \tdef do_HEAD(s):\n\t\ts.send_response(200 if s.path=='/lyrics/' else 404);s.end_headers()\n\
              \tdo_GET=do_HEAD\n\
              \tdef log_message(s,*a):pass\n\
-             http.server.HTTPServer((os.environ['HOST'],int(os.environ['PORT'])),H).serve_forever()\n",
+             S((os.environ['HOST'],int(os.environ['PORT'])),H).serve_forever()\n",
         );
         spawn_server(&p).unwrap();
         wait_until_ready(Duration::from_secs(10)).unwrap();
@@ -1770,16 +1772,18 @@ mod tests {
         let flag = dir.join("failed-once");
         let flaky = format!(
             "#!/usr/bin/env python3\n\
-             import os, sys, pathlib, http.server\n\
+             import os, sys, pathlib, http.server, socketserver\n\
              flag = pathlib.Path({flag_path:?})\n\
              if not flag.exists():\n\
              \tflag.touch()\n\
              \tsys.exit(1)\n\
+             class S(http.server.HTTPServer):\n\
+             \tdef server_bind(self):\n\t\tsocketserver.TCPServer.server_bind(self)\n\t\tself.server_name='localhost';self.server_port=self.server_address[1]\n\
              class H(http.server.BaseHTTPRequestHandler):\n\
              \tdef do_HEAD(s):\n\t\ts.send_response(200 if s.path=='/lyrics/' else 404);s.end_headers()\n\
              \tdo_GET=do_HEAD\n\
              \tdef log_message(s,*a):pass\n\
-             http.server.HTTPServer((os.environ['HOST'],int(os.environ['PORT'])),H).serve_forever()\n",
+             S((os.environ['HOST'],int(os.environ['PORT'])),H).serve_forever()\n",
             flag_path = flag.to_string_lossy()
         );
         let tmp = dir.join("flaky.tmp");
