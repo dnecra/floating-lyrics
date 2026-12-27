@@ -1771,7 +1771,7 @@ mod tests {
         let flag = dir.join("failed-once");
         let flaky = format!(
             "#!/bin/sh\nif [ ! -f '{}' ]; then touch '{}'; exit 1; fi\n\
-             PYTHON_SCRIPT=$(mktemp)\ncat > \"$PYTHON_SCRIPT\" <<'PYEOF'\n{}\nPYEOF\nexec python3 \"$PYTHON_SCRIPT\"\n",
+             PYTHON_SCRIPT=$(mktemp /tmp/fl-py.XXXXXX)\ncat > \"$PYTHON_SCRIPT\" <<'PYEOF'\n{}\nPYEOF\nexec python3 \"$PYTHON_SCRIPT\"\n",
             flag.display(),
             flag.display(),
             good.trim_start_matches("#!/usr/bin/env python3\n")
