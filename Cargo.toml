@@ -7,6 +7,7 @@ members = [
     "crates/lyrics-romanization",
     "crates/lyrics-smtc",
 ]
+exclude = ["desktop"]
 
 [workspace.package]
 version = "2.1.0"
