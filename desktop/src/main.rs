@@ -765,13 +765,115 @@ fn target_monitor(window: &WebviewWindow) -> Option<tauri::Monitor> {
         .or_else(|| window.primary_monitor().ok().flatten())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MonitorRect {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+}
+
+/// Computes the overlay's target rectangle on a monitor without assuming where
+/// (or whether) a taskbar, dock, or panel exists.
+///
+/// - Intersects the OS-reported `work_area` with the monitor's full bounds so
+///   panels/docks/taskbars on *any* edge (top, bottom, left, right) are
+///   respected automatically.
+/// - Falls back to the full monitor bounds if the OS reports an empty,
+///   degenerate, or off-monitor `work_area` (common with `_NET_WORKAREA` on
+///   multi-monitor Linux X11 or Wayland).
+/// - On Windows, when `work_area` equals the entire monitor (no taskbar or
+///   auto-hidden taskbar), trims 1 px off the height so DWM does not classify
+///   the borderless topmost overlay as a fullscreen app (which would otherwise
+///   block auto-hide taskbars and trigger Focus Assist).
+fn resolve_monitor_rect(
+    full: MonitorRect,
+    work: MonitorRect,
+    avoid_windows_fullscreen_promotion: bool,
+) -> MonitorRect {
+    let full_left = full.x as i64;
+    let full_top = full.y as i64;
+    let full_right = full_left + full.width as i64;
+    let full_bottom = full_top + full.height as i64;
+
+    let work_left = work.x as i64;
+    let work_top = work.y as i64;
+    let work_right = work_left + work.width as i64;
+    let work_bottom = work_top + work.height as i64;
+
+    let inter_left = full_left.max(work_left);
+    let inter_top = full_top.max(work_top);
+    let inter_right = full_right.min(work_right);
+    let inter_bottom = full_bottom.min(work_bottom);
+
+    let inter_w = (inter_right - inter_left).max(0) as u64;
+    let inter_h = (inter_bottom - inter_top).max(0) as u64;
+    let full_area = (full.width as u64).saturating_mul(full.height as u64);
+    let inter_area = inter_w.saturating_mul(inter_h);
+
+    let work_is_sane =
+        inter_w >= 200 && inter_h >= 200 && full_area > 0 && inter_area.saturating_mul(2) >= full_area;
+
+    let mut rect = if work_is_sane {
+        MonitorRect {
+            x: inter_left as i32,
+            y: inter_top as i32,
+            width: inter_w as u32,
+            height: inter_h as u32,
+        }
+    } else {
+        full
+    };
+
+    if avoid_windows_fullscreen_promotion
+        && rect.x == full.x
+        && rect.y == full.y
+        && rect.width == full.width
+        && rect.height == full.height
+        && rect.height > 1
+    {
+        rect.height -= 1;
+    }
+
+    rect
+}
+
+fn target_monitor_rect(monitor: &tauri::Monitor) -> MonitorRect {
+    let full_pos = monitor.position();
+    let full_size = monitor.size();
+    let work = monitor.work_area();
+    resolve_monitor_rect(
+        MonitorRect {
+            x: full_pos.x,
+            y: full_pos.y,
+            width: full_size.width,
+            height: full_size.height,
+        },
+        MonitorRect {
+            x: work.position.x,
+            y: work.position.y,
+            width: work.size.width,
+            height: work.size.height,
+        },
+        cfg!(target_os = "windows"),
+    )
+}
+
 fn fit_to_monitor(window: &WebviewWindow) -> bool {
     let Some(monitor) = target_monitor(window) else {
         return false;
     };
-    let work_area = monitor.work_area();
-    let _ = window.set_position(work_area.position);
-    let _ = window.set_size(work_area.size);
+    let rect = target_monitor_rect(&monitor);
+    let pos = tauri::PhysicalPosition::new(rect.x, rect.y);
+    let size = tauri::PhysicalSize::new(rect.width, rect.height);
+    let _ = window.set_position(pos);
+    let _ = window.set_size(size);
+    // Moving across monitors with different DPI scale factors can rescale the
+    // window after `set_position`; re-apply once if the resulting rect drifted.
+    if !is_fitted(window) {
+        let _ = window.set_position(pos);
+        let _ = window.set_size(size);
+    }
     hover::refresh_window_geometry(window);
     true
 }
@@ -784,12 +886,12 @@ fn is_fitted(window: &WebviewWindow) -> bool {
     ) else {
         return true;
     };
-    let work_area = monitor.work_area();
+    let rect = target_monitor_rect(&monitor);
     let close = |a: i64, b: i64| (a - b).abs() <= 2;
-    close(size.width as i64, work_area.size.width as i64)
-        && close(size.height as i64, work_area.size.height as i64)
-        && close(position.x as i64, work_area.position.x as i64)
-        && close(position.y as i64, work_area.position.y as i64)
+    close(size.width as i64, rect.width as i64)
+        && close(size.height as i64, rect.height as i64)
+        && close(position.x as i64, rect.x as i64)
+        && close(position.y as i64, rect.y as i64)
 }
 
 pub(crate) fn select_monitor(app: &AppHandle, index: usize) {
@@ -874,5 +976,42 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&app_data);
         let _ = std::fs::remove_dir_all(&webview);
+    }
+
+    #[test]
+    fn monitor_rect_respects_panels_on_any_edge() {
+        let full = MonitorRect { x: 0, y: 0, width: 1920, height: 1080 };
+        // Bottom taskbar
+        let bottom = MonitorRect { x: 0, y: 0, width: 1920, height: 1040 };
+        assert_eq!(resolve_monitor_rect(full, bottom, true), bottom);
+        // Top menu bar + left dock (e.g. macOS or Linux)
+        let top_left = MonitorRect { x: 70, y: 32, width: 1850, height: 1048 };
+        assert_eq!(resolve_monitor_rect(full, top_left, false), top_left);
+        // Right taskbar
+        let right = MonitorRect { x: 0, y: 0, width: 1860, height: 1080 };
+        assert_eq!(resolve_monitor_rect(full, right, true), right);
+    }
+
+    #[test]
+    fn monitor_rect_handles_no_taskbar_and_windows_fullscreen_promotion() {
+        let full = MonitorRect { x: 1920, y: 0, width: 1920, height: 1080 };
+        // macOS / Linux with no dock/panel on this monitor: exact full monitor.
+        assert_eq!(resolve_monitor_rect(full, full, false), full);
+        // Windows with auto-hidden or absent taskbar: 1px shorter to avoid DWM fullscreen promotion.
+        assert_eq!(
+            resolve_monitor_rect(full, full, true),
+            MonitorRect { x: 1920, y: 0, width: 1920, height: 1079 }
+        );
+    }
+
+    #[test]
+    fn monitor_rect_falls_back_when_work_area_is_empty_or_off_monitor() {
+        let monitor2 = MonitorRect { x: 1920, y: 0, width: 1920, height: 1080 };
+        // Empty work_area (0x0)
+        let empty = MonitorRect { x: 0, y: 0, width: 0, height: 0 };
+        assert_eq!(resolve_monitor_rect(monitor2, empty, false), monitor2);
+        // Bogus _NET_WORKAREA pointing only to monitor 1
+        let monitor1_work = MonitorRect { x: 0, y: 0, width: 1920, height: 1040 };
+        assert_eq!(resolve_monitor_rect(monitor2, monitor1_work, false), monitor2);
     }
 }

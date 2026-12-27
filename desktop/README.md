@@ -6,8 +6,9 @@ click-through, and manages the core server executable from GitHub Releases.
 
 ## Features
 
-- Immersive, borderless, transparent, always-on-top overlay covering the
-  monitor's work area (taskbar compensated).
+- Immersive, borderless, transparent, always-on-top overlay fitted to the
+  monitor's usable work area (automatically respects taskbars, docks, and
+  panels on any edge, or uses the full monitor when none are present).
 - Click-through toggle (tray or `Ctrl+Alt+L`), temporary hold (`Alt+Shift+F`),
   and latched **Lyric Control** mode.
 - Hide-on-hover over the rendered lyric region and song-info card.
