@@ -44,7 +44,7 @@ pub const READY_TIMEOUT: Duration = Duration::from_secs(30);
 // ---------------------------------------------------------------------------
 
 const RELEASE_OWNER: &str = "dnecra";
-const RELEASE_REPO: &str = "floating-lyrics-server";
+const RELEASE_REPO: &str = "floating-lyrics";
 const API_BASE: &str = "https://api.github.com";
 
 /// Asset picked when the release has several `.exe` files; otherwise the first.

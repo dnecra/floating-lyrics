@@ -15,14 +15,14 @@ click-through, and manages the core server executable from GitHub Releases.
 - Tray actions for **Change lyrics**, **Fancy Animations**, **Blur Effect**,
   **Pause Lyrics**, **Show Debug**, **Restart server**, and **Restart App**.
 - Managed server download, instant launch, ETag-cached background update,
-  and crash watchdog from `dnecra/floating-lyrics-server` releases
+  and crash watchdog from `dnecra/floating-lyrics` releases
   ([`src/server.rs`](src/server.rs)).
 
 ## Server release contract
 
 Configured at the top of [`src/server.rs`](src/server.rs):
 
-- `RELEASE_OWNER` / `RELEASE_REPO`: `dnecra/floating-lyrics-server`.
+- `RELEASE_OWNER` / `RELEASE_REPO`: `dnecra/floating-lyrics`.
 - The latest release must contain a `.exe` asset (`floating-lyrics-server.exe` is
   preferred, otherwise the first `.exe`). The server's release workflow uploads a
   single self-contained exe with the Svelte client embedded.

@@ -1,19 +1,24 @@
-# Floating Lyrics Server
+# Floating Lyrics
 
-[![Latest Release](https://img.shields.io/github/v/release/dnecra/floating-lyrics-server?style=flat-square)](https://github.com/dnecra/floating-lyrics-server/releases/latest)
+[![Latest Release](https://img.shields.io/github/v/release/dnecra/floating-lyrics?style=flat-square)](https://github.com/dnecra/floating-lyrics/releases/latest)
 [![Rust](https://img.shields.io/badge/Rust-1.80%2B-orange?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![SvelteKit](https://img.shields.io/badge/Frontend-SvelteKit%20%2B%20Svelte%205-ff3e00?style=flat-square&logo=svelte)](https://svelte.dev/)
-[![Platform](https://img.shields.io/badge/Platform-Windows-0078D4?style=flat-square&logo=windows)](https://github.com/dnecra/floating-lyrics-server/releases)
+[![Tauri](https://img.shields.io/badge/Desktop-Tauri%202-24C8DB?style=flat-square&logo=tauri)](desktop/)
+[![Platform](https://img.shields.io/badge/Platform-Windows-0078D4?style=flat-square&logo=windows)](https://github.com/dnecra/floating-lyrics/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](Cargo.toml)
 
-A fast, self-contained local lyrics server written in Rust. It reads your active media session directly through Windows **System Media Transport Controls (SMTC)**, fetches **word-synced lyrics**, provides **romanization and translation** for CJK/Korean tracks, and serves an embedded **SvelteKit** lyrics UI over HTTP and WebSocket.
+Word-synced floating lyrics for Windows. This repository contains both:
 
-No Node.js runtime or C# helper process is required to run the released executable — everything is compiled into a single `floating-lyrics-server.exe`.
+- **Core Server (`crates/` + `client/`)** — A fast, self-contained Rust lyrics server that reads your active media session directly through Windows **System Media Transport Controls (SMTC)**, fetches **word-synced lyrics**, provides **romanization and translation** for CJK/Korean tracks, and serves an embedded **SvelteKit** lyrics UI over HTTP and WebSocket.
+- **Desktop Overlay (`desktop/`)** — A minimal **Tauri 2** wrapper that renders the lyrics UI as a transparent, borderless, always-on-top, click-through overlay and automatically manages the server executable from GitHub Releases.
+
+No Node.js runtime or C# helper process is required to run the released server executable — everything is compiled into a single `floating-lyrics-server.exe`.
 
 ---
 
 ## Features
 
+- **Always-On-Top Desktop Overlay** — Borderless, transparent, click-through Tauri 2 overlay (`desktop/`) with `Ctrl+Alt+L` toggle, `Alt+Shift+F` temporary hold, hide-on-hover, monitor selection, and system tray controls.
 - **In-Process Windows Media Detection** — Reads track metadata, artwork, and playback state directly via Windows SMTC (`lyrics-smtc`). No external helper processes or temp-file extraction.
 - **Word-Synced Lyrics First** — Uses [lrc.red](https://lrc.red) as the primary provider with [LRCLIB](https://lrclib.net) as a fallback. Always prefers word-synced lyrics over line-synced lyrics, and never caches or serves untimed plain lyrics.
 - **Candidate Switching** — Switch between alternative lyric matches on demand without waiting for stale background fetches to overwrite your choice.
@@ -26,9 +31,9 @@ No Node.js runtime or C# helper process is required to run the released executab
 
 ## Quick Start
 
-### Using the Prebuilt Executable (Recommended)
+### Using the Prebuilt Server Executable
 
-1. Download **`floating-lyrics-server.exe`** (or `.7z`) from the [latest GitHub Release](https://github.com/dnecra/floating-lyrics-server/releases/latest).
+1. Download **`floating-lyrics-server.exe`** (or `.7z`) from the [latest GitHub Release](https://github.com/dnecra/floating-lyrics/releases/latest).
 2. Run `floating-lyrics-server.exe`.
 3. Play a song in any SMTC-compatible media player (Spotify, YouTube Music, Chrome, Edge, foobar2000, etc.).
 4. Open **[http://localhost:1312/lyrics/](http://localhost:1312/lyrics/)** in your browser.
