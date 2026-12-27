@@ -23,13 +23,15 @@ click-through, and manages the core server executable from GitHub Releases.
 Configured at the top of [`src/server.rs`](src/server.rs):
 
 - `RELEASE_OWNER` / `RELEASE_REPO`: `dnecra/floating-lyrics`.
-- The latest release must contain a `.exe` asset (`floating-lyrics-server.exe` is
-  preferred, otherwise the first `.exe`). The server's release workflow uploads a
-  single self-contained exe with the Svelte client embedded.
+- The latest release carries self-contained server binaries with the Svelte client embedded:
+  - Windows: `floating-lyrics-server.exe`
+  - macOS: `floating-lyrics-server-macos-arm64` / `floating-lyrics-server-macos-x64`
+  - Linux: `floating-lyrics-server-linux-x64` / `floating-lyrics-server-linux-arm64`
 - Downloads are verified: size, the asset's `sha256` digest when GitHub provides
-  one, and a Windows-executable header. A failed download never replaces the
+  one, and a native executable header (PE on Windows, Mach-O on macOS, ELF on
+  Linux), plus `chmod +x` on Unix. A failed download never replaces the
   installed server.
-- The exe lives in `<app data>/server-bin/`; install state (including cached
+- The server binary lives in `<app data>/server-bin/`; install state (including cached
   release ETag) is in `<app data>/server-update.json`; the server's output is in
   `<app data>/logs/server.log` (rotated at 1 MB).
 - `GITHUB_TOKEN` is used when set (private repo / rate limit).

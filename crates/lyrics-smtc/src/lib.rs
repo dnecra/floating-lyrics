@@ -9,6 +9,10 @@ use serde_json::Value;
 
 #[cfg(windows)]
 pub mod windows;
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(target_os = "macos")]
+pub mod macos;
 
 /// Payload printed by the C# bridge, in the same camelCase schema.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -144,6 +148,19 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// Deterministic 40-char SHA-1 track identifier matching the Windows SMTC source.
+pub fn stable_video_id(title: &str, artist: &str, album: &str, source_app: &str) -> String {
+    use sha1::{Digest, Sha1};
+
+    let raw = format!("{source_app}\n{title}\n{artist}\n{album}");
+    let digest = Sha1::digest(raw.as_bytes());
+    let mut out = String::with_capacity(40);
+    for byte in digest {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
 /// Builds the configured source. `SMTC_SOURCE=replay:<path>` replays a file;
 /// anything else uses the platform default.
 pub fn create_source(smtc_source: Option<&str>) -> Box<dyn MediaSource> {
@@ -169,7 +186,15 @@ pub fn create_source(smtc_source: Option<&str>) -> Box<dyn MediaSource> {
     {
         Box::new(windows::WindowsMediaSource::new())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        Box::new(linux::LinuxMediaSource::new())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Box::new(macos::MacosMediaSource::new())
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         Box::new(StubSource::default())
     }
@@ -242,7 +267,7 @@ pub const BLOCK_IDLE_SESSIONS_WHILE_ANOTHER_PLAYS: bool = true;
 
 pub const BROWSER_APP_HINTS: &[&str] = &[
     "chrome", "edge", "chromium", "firefox", "opera", "brave", "vivaldi", "iexplore", "browser",
-    "yandex", "waterfox", "librewolf", "floorp", "thorium", "duckduckgo",
+    "yandex", "waterfox", "librewolf", "floorp", "thorium", "duckduckgo", "safari", "arc",
 ];
 
 pub const MIN_MUSIC_DURATION_SECONDS: f64 = 30.0;

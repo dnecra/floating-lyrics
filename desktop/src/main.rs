@@ -39,9 +39,12 @@ const DEFAULT_DEV_URL: &str = "http://localhost:5173/lyrics/";
 
 /// v1's identifier and WebView profile folder: reused so localStorage lives at
 /// the same path as in Floating Lyrics v1.
+#[cfg(target_os = "windows")]
 const V1_IDENTIFIER: &str = "com.necra.floatinglyrics.standalone";
+#[cfg(target_os = "windows")]
 const V1_WEBVIEW_FOLDER: &str = "main-webview";
 /// Written after the one-time v1 -> v2 settings reset.
+#[cfg(any(target_os = "windows", test))]
 const SETTINGS_RESET_MARKER: &str = "v2-settings-reset.done";
 
 /// Consolidated runtime state for the overlay window.
@@ -105,7 +108,7 @@ fn toggle_shortcut() -> Shortcut {
 }
 
 /// Hold `Alt+Shift+F` to temporarily give the mouse back without consuming the
-/// keys from the page. Only spawned on Windows where `GetAsyncKeyState` exists.
+/// keys from the page.
 #[cfg(target_os = "windows")]
 fn start_hold_guard(app: AppHandle) {
     std::thread::spawn(move || {
@@ -122,7 +125,70 @@ fn start_hold_guard(app: AppHandle) {
     });
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+fn start_hold_guard(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut held = false;
+        loop {
+            std::thread::sleep(Duration::from_millis(16));
+            let down = hold_combo_down();
+            if down != held {
+                held = down;
+                STATE.hold_combo_down.store(held, Ordering::SeqCst);
+                set_hold_override(&app, interaction_override_active());
+            }
+        }
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn start_hold_guard(app: AppHandle) {
+    std::thread::spawn(move || {
+        let Ok(xlib) = x11_dl::xlib::Xlib::open() else {
+            return;
+        };
+        let display = unsafe { (xlib.XOpenDisplay)(std::ptr::null()) };
+        if display.is_null() {
+            // Pure Wayland session without X11 display: fall back to tray latch.
+            return;
+        }
+        let alt_l = unsafe { (xlib.XKeysymToKeycode)(display, x11_dl::keysym::XK_Alt_L as u64) };
+        let alt_r = unsafe { (xlib.XKeysymToKeycode)(display, x11_dl::keysym::XK_Alt_R as u64) };
+        let shift_l =
+            unsafe { (xlib.XKeysymToKeycode)(display, x11_dl::keysym::XK_Shift_L as u64) };
+        let shift_r =
+            unsafe { (xlib.XKeysymToKeycode)(display, x11_dl::keysym::XK_Shift_R as u64) };
+        let key_f = unsafe { (xlib.XKeysymToKeycode)(display, x11_dl::keysym::XK_f as u64) };
+
+        let is_down = |keys: &[i8; 32], code: u8| -> bool {
+            if code == 0 {
+                return false;
+            }
+            let idx = (code / 8) as usize;
+            let bit = 1u8 << (code % 8);
+            (keys[idx] as u8 & bit) != 0
+        };
+
+        let mut held = false;
+        let mut keys = [0i8; 32];
+        loop {
+            std::thread::sleep(Duration::from_millis(16));
+            unsafe {
+                (xlib.XQueryKeymap)(display, keys.as_mut_ptr());
+            }
+            let down = (is_down(&keys, alt_l) || is_down(&keys, alt_r))
+                && (is_down(&keys, shift_l) || is_down(&keys, shift_r))
+                && is_down(&keys, key_f);
+            if down != held {
+                held = down;
+                STATE.hold_combo_down.store(held, Ordering::SeqCst);
+                set_hold_override(&app, interaction_override_active());
+            }
+        }
+    });
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 fn start_hold_guard(_app: AppHandle) {}
 
 #[cfg(target_os = "windows")]
@@ -132,6 +198,24 @@ fn hold_combo_down() -> bool {
     };
     let down = |key: u16| unsafe { GetAsyncKeyState(key as i32) } < 0;
     down(VK_MENU) && down(VK_SHIFT) && down(VK_F)
+}
+
+#[cfg(target_os = "macos")]
+fn hold_combo_down() -> bool {
+    use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+
+    const KC_OPTION_L: u16 = 58;
+    const KC_OPTION_R: u16 = 61;
+    const KC_SHIFT_L: u16 = 56;
+    const KC_SHIFT_R: u16 = 60;
+    const KC_F: u16 = 3;
+
+    let down = |code: u16| {
+        CGEventSource::key_state(CGEventSourceStateID::CombinedSessionState, code)
+    };
+    (down(KC_OPTION_L) || down(KC_OPTION_R))
+        && (down(KC_SHIFT_L) || down(KC_SHIFT_R))
+        && down(KC_F)
 }
 
 /// `Alt+Shift+F` held, or tray Lyric Control latched: disable (or restore)
@@ -193,6 +277,9 @@ fn main() {
             }
         })
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
             reset_v1_settings_once(app.handle());
 
             let saved = settings::load(app.handle());
@@ -517,12 +604,19 @@ fn reveal(window: &WebviewWindow) {
 // WebView profile / v1 -> v2 migration
 // ---------------------------------------------------------------------------
 
+#[cfg(target_os = "windows")]
 fn shared_webview_dir(app: &AppHandle) -> Option<PathBuf> {
     let app_data = app.path().app_data_dir().ok()?;
     let roaming = app_data.parent()?;
     Some(roaming.join(V1_IDENTIFIER).join(V1_WEBVIEW_FOLDER))
 }
 
+#[cfg(not(target_os = "windows"))]
+fn shared_webview_dir(_app: &AppHandle) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(target_os = "windows")]
 fn reset_v1_settings_once(app: &AppHandle) {
     let Ok(app_data) = app.path().app_data_dir() else {
         return;
@@ -535,6 +629,10 @@ fn reset_v1_settings_once(app: &AppHandle) {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
+fn reset_v1_settings_once(_app: &AppHandle) {}
+
+#[cfg(any(target_os = "windows", test))]
 fn reset_local_storage(
     app_data: &std::path::Path,
     webview_dir: &std::path::Path,
