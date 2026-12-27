@@ -202,17 +202,19 @@ fn hold_combo_down() -> bool {
 
 #[cfg(target_os = "macos")]
 fn hold_combo_down() -> bool {
-    use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventSourceKeyState(state_id: i32, key: u16) -> bool;
+    }
 
+    const COMBINED_SESSION_STATE: i32 = 0;
     const KC_OPTION_L: u16 = 58;
     const KC_OPTION_R: u16 = 61;
     const KC_SHIFT_L: u16 = 56;
     const KC_SHIFT_R: u16 = 60;
     const KC_F: u16 = 3;
 
-    let down = |code: u16| {
-        CGEventSource::key_state(CGEventSourceStateID::CombinedSessionState, code)
-    };
+    let down = |code: u16| unsafe { CGEventSourceKeyState(COMBINED_SESSION_STATE, code) };
     (down(KC_OPTION_L) || down(KC_OPTION_R))
         && (down(KC_SHIFT_L) || down(KC_SHIFT_R))
         && down(KC_F)
