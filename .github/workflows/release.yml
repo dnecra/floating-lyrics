@@ -2,11 +2,11 @@ name: Release
 
 on:
   push:
-    branches: [ "master" ]
+    tags: [ "v*" ]
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Optional release tag (example: v2.1.0). Leave empty to use the Cargo.toml version when it is newer, otherwise increment the latest patch tag.'
+        description: 'Optional release tag (example: v2.2.0). Leave empty to use the Cargo.toml version when it is newer, otherwise increment the latest patch tag.'
         required: false
         type: string
 
@@ -22,13 +22,80 @@ defaults:
     shell: pwsh
 
 jobs:
-  release:
-    runs-on: windows-latest
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
 
     steps:
     - uses: actions/checkout@v7
       with:
         fetch-depth: 0
+
+    - name: Determine release tag
+      id: version
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        REF_NAME: ${{ github.ref_name }}
+        TAG_INPUT: ${{ github.event.inputs.tag }}
+      run: |
+        if ($env:EVENT_NAME -eq 'push') {
+          $tag = "$env:REF_NAME".Trim()
+          if ($tag -notmatch '^v\d+\.\d+\.\d+$') {
+            throw "Tag '$tag' must look like v1.4.0"
+          }
+        } else {
+          $manualTag = "$env:TAG_INPUT".Trim()
+
+          if ($manualTag) {
+            if ($manualTag -notmatch '^v\d+\.\d+\.\d+$') {
+              throw "Tag must look like v1.4.0"
+            }
+            if (git tag -l $manualTag) {
+              Write-Host "Tag $manualTag already exists; the release step will update that release."
+            }
+            $tag = $manualTag
+          } else {
+            $cargoToml = Get-Content -Raw Cargo.toml
+            if ($cargoToml -notmatch '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"') {
+              throw "Could not read workspace version from Cargo.toml"
+            }
+            $packageVersion = $matches[1]
+
+            $latestTag = git tag -l 'v*' --sort=-v:refname | Select-Object -First 1
+            if (-not $latestTag) {
+              $tag = "v$packageVersion"
+            } elseif ($latestTag -notmatch '^v(\d+)\.(\d+)\.(\d+)$') {
+              throw "Latest tag '$latestTag' is not in v<major>.<minor>.<patch> format"
+            } else {
+              $nextVersion = [version]::new([int]$matches[1], [int]$matches[2], [int]$matches[3] + 1)
+              if ([version]$packageVersion -gt $nextVersion) {
+                $tag = "v$packageVersion"
+              } else {
+                $tag = "v$nextVersion"
+              }
+            }
+
+            # A failed earlier run can leave a tag behind without a release.
+            while (git tag -l $tag) {
+              $version = [version]$tag.TrimStart('v')
+              $tag = "v$($version.Major).$($version.Minor).$($version.Build + 1)"
+            }
+          }
+        }
+
+        $plainVersion = $tag.TrimStart('v')
+        Add-Content -Path $env:GITHUB_OUTPUT -Value "tag=$tag" -Encoding ascii
+        Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$plainVersion" -Encoding ascii
+        Write-Host "Release tag: $tag (version $plainVersion)"
+
+  build-server:
+    needs: prepare
+    runs-on: windows-latest
+
+    steps:
+    - uses: actions/checkout@v7
 
     - name: Setup Rust
       uses: dtolnay/rust-toolchain@stable
@@ -46,59 +113,13 @@ jobs:
         cache: npm
         cache-dependency-path: client/package-lock.json
 
-    - name: Determine release tag
-      id: version
-      env:
-        TAG_INPUT: ${{ github.event.inputs.tag }}
-      run: |
-        $manualTag = "$env:TAG_INPUT".Trim()
-
-        if ($manualTag) {
-          if ($manualTag -notmatch '^v\d+\.\d+\.\d+$') {
-            throw "Tag must look like v1.4.0"
-          }
-          if (git tag -l $manualTag) {
-            Write-Host "Tag $manualTag already exists; the release step will update that release."
-          }
-          $tag = $manualTag
-        } else {
-          $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
-          $packageVersion = ($meta.packages | Where-Object { $_.name -eq 'lyric-server' }).version
-          if ($packageVersion -notmatch '^\d+\.\d+\.\d+$') {
-            throw "Cargo version '$packageVersion' is not in <major>.<minor>.<patch> format"
-          }
-
-          $latestTag = git tag -l 'v*' --sort=-v:refname | Select-Object -First 1
-          if (-not $latestTag) {
-            $tag = "v$packageVersion"
-          } elseif ($latestTag -notmatch '^v(\d+)\.(\d+)\.(\d+)$') {
-            throw "Latest tag '$latestTag' is not in v<major>.<minor>.<patch> format"
-          } else {
-            $nextVersion = [version]::new([int]$matches[1], [int]$matches[2], [int]$matches[3] + 1)
-            if ([version]$packageVersion -gt $nextVersion) {
-              $tag = "v$packageVersion"
-            } else {
-              $tag = "v$nextVersion"
-            }
-          }
-
-          # A failed earlier run can leave a tag behind without a release.
-          while (git tag -l $tag) {
-            $version = [version]$tag.TrimStart('v')
-            $tag = "v$($version.Major).$($version.Minor).$($version.Build + 1)"
-          }
-        }
-
-        Add-Content -Path $env:GITHUB_OUTPUT -Value "tag=$tag" -Encoding ascii
-        Write-Host "Release tag: $tag"
-
     - name: Build server (embeds the web client)
       run: cargo build --release -p lyric-server
 
     - name: Package
       run: |
         New-Item -ItemType Directory -Force -Path dist | Out-Null
-        # Floating Lyrics downloads the first .exe asset of the latest release.
+        # Floating Lyrics Desktop prefers floating-lyrics-server.exe when fetching updates.
         Copy-Item target/release/lyric-server.exe dist/floating-lyrics-server.exe
 
         # 7-Zip ships with windows-latest; fall back to its install path if it is not on PATH.
@@ -141,17 +162,92 @@ jobs:
           Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
         }
 
-    # The tag is created here, only after the build and smoke test passed, so a
-    # failed run leaves no tag behind. Re-running with an existing tag updates
-    # that release's assets.
+    - name: Upload server artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: server-dist
+        path: |
+          dist/floating-lyrics-server.exe
+          dist/floating-lyrics-server.7z
+        if-no-files-found: error
+
+  build-desktop:
+    needs: prepare
+    runs-on: windows-latest
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Setup Rust
+      uses: dtolnay/rust-toolchain@stable
+
+    - name: Cache Rust build
+      uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: desktop
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v7
+      with:
+        node-version: 24
+
+    - name: Build Tauri NSIS installer
+      working-directory: desktop
+      env:
+        RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      run: |
+        # Stamp the release version into the Tauri bundle for this build without modifying git.
+        $overrideFile = "tauri.release.conf.json"
+        @{ version = $env:RELEASE_VERSION } | ConvertTo-Json | Set-Content -Path $overrideFile -Encoding ascii
+        npx --yes @tauri-apps/cli@2 build --config $overrideFile
+        Remove-Item -Path $overrideFile -Force -ErrorAction SilentlyContinue
+
+    - name: Collect desktop installer
+      run: |
+        New-Item -ItemType Directory -Force -Path dist-desktop | Out-Null
+        $installers = Get-ChildItem "desktop/target/release/bundle/nsis" -Filter "*.exe" -File
+        if (-not $installers) {
+          throw "No NSIS installer found in desktop/target/release/bundle/nsis"
+        }
+        Copy-Item $installers.FullName -Destination dist-desktop/
+        Get-ChildItem dist-desktop -File | Select-Object Name, Length | Format-Table -AutoSize
+
+    - name: Upload desktop artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: desktop-dist
+        path: dist-desktop/*.exe
+        if-no-files-found: error
+
+  release:
+    needs: [ prepare, build-server, build-desktop ]
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Download server artifacts
+      uses: actions/download-artifact@v4
+      with:
+        name: server-dist
+        path: release-assets
+
+    - name: Download desktop artifacts
+      uses: actions/download-artifact@v4
+      with:
+        name: desktop-dist
+        path: release-assets
+
+    - name: List release assets
+      run: ls -lh release-assets
+
+    # Both server and desktop assets are published together in a single release
+    # so desktop/src/server.rs always finds floating-lyrics-server.exe under
+    # /releases/latest.
     - name: Create GitHub release
       uses: softprops/action-gh-release@v3
       with:
-        tag_name: ${{ steps.version.outputs.tag }}
+        tag_name: ${{ needs.prepare.outputs.tag }}
         target_commitish: ${{ github.sha }}
-        name: ${{ steps.version.outputs.tag }}
+        name: ${{ needs.prepare.outputs.tag }}
         generate_release_notes: true
         fail_on_unmatched_files: true
-        files: |
-          dist/floating-lyrics-server.exe
-          dist/floating-lyrics-server.7z
+        files: release-assets/*

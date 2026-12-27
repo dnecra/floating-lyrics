@@ -199,12 +199,13 @@ See [`desktop/README.md`](desktop/README.md) for full details on shortcuts, hot-
 
 ## Releases
 
-Pushes to `master` trigger [`.github/workflows/release.yml`](.github/workflows/release.yml), which:
+Releases are triggered by pushing a version tag (`v*`, e.g. `git tag v2.2.0 && git push origin v2.2.0`) or manually via **Actions → Release → Run workflow** ([`.github/workflows/release.yml`](.github/workflows/release.yml)).
 
-1. Builds `floating-lyrics-server.exe` on `windows-latest` with the SvelteKit client embedded.
-2. Packages both `.exe` and `.7z` artifacts.
-3. Smoke-tests the executable to verify `/lyrics/` serves the embedded UI (even if a stale `lyric-client/` directory exists on disk).
-4. Publishes a GitHub release using the `Cargo.toml` version or next patch tag.
+The workflow runs two parallel Windows builds and publishes everything into a single GitHub Release:
+
+1. **Server (`build-server`)** — Builds `floating-lyrics-server.exe` with the SvelteKit client embedded, packages `.exe` and `.7z`, and smoke-tests `/lyrics/`.
+2. **Desktop (`build-desktop`)** — Builds the Tauri 2 NSIS installer (`desktop/`) stamped with the release version.
+3. **Release (`release`)** — Publishes all assets together so the desktop updater continues to find `floating-lyrics-server.exe` under `/releases/latest`.
 
 ---
 
