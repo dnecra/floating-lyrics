@@ -1767,14 +1767,20 @@ mod tests {
 
         // 3. The watchdog notices a killed server and brings it back, even when
         //    the first restart attempt itself fails (flag file => fail once).
-        let good = fs::read_to_string(&p.exe).unwrap();
         let flag = dir.join("failed-once");
         let flaky = format!(
-            "#!/bin/sh\nif [ ! -f '{}' ]; then touch '{}'; exit 1; fi\n\
-             PYTHON_SCRIPT=$(mktemp /tmp/fl-py.XXXXXX)\ncat > \"$PYTHON_SCRIPT\" <<'PYEOF'\n{}\nPYEOF\nexec python3 \"$PYTHON_SCRIPT\"\n",
-            flag.display(),
-            flag.display(),
-            good.trim_start_matches("#!/usr/bin/env python3\n")
+            "#!/usr/bin/env python3\n\
+             import os, sys, pathlib, http.server\n\
+             flag = pathlib.Path({flag_path:?})\n\
+             if not flag.exists():\n\
+             \tflag.touch()\n\
+             \tsys.exit(1)\n\
+             class H(http.server.BaseHTTPRequestHandler):\n\
+             \tdef do_HEAD(s):\n\t\ts.send_response(200 if s.path=='/lyrics/' else 404);s.end_headers()\n\
+             \tdo_GET=do_HEAD\n\
+             \tdef log_message(s,*a):pass\n\
+             http.server.HTTPServer((os.environ['HOST'],int(os.environ['PORT'])),H).serve_forever()\n",
+            flag_path = flag.to_string_lossy()
         );
         let tmp = dir.join("flaky.tmp");
         fs::write(&tmp, flaky).unwrap();
@@ -1791,7 +1797,10 @@ mod tests {
             child.kill().unwrap();
             child.wait().unwrap();
         }
-        let event = rx.recv_timeout(Duration::from_secs(40)).expect("watchdog event");
+        let event = rx.recv_timeout(Duration::from_secs(40)).unwrap_or_else(|e| {
+            let log = fs::read_to_string(p.log_dir.join("server.log")).unwrap_or_default();
+            panic!("watchdog event: {e}\nserver.log:\n{log}");
+        });
         assert!(event.is_ok(), "{event:?}");
         assert!(flag.exists(), "the first restart attempt should have failed");
         assert!(probe());
