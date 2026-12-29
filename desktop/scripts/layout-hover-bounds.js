@@ -31,8 +31,10 @@
   let lastSent = null;
   let rafPending = false;
   let observedRegion = null;
+  let observedStage = null;
   let observedInfo = null;
   let observedWindow = null;
+  let observedBody = null;
 
   function liveRegion() {
     const active = document.querySelector(".deck:not([inert]) .lyric-region");
@@ -52,19 +54,16 @@
     const el = liveRegion();
     if (!el) return null;
 
+    const stage = el.closest(".lyric-container");
+    if (stage && stage.classList.contains("waiting")) return null;
+
     const rect = el.getBoundingClientRect();
     if (!(rect.width > 0)) return null;
-    const stage = el.closest(".lyric-container");
-    const top = Number(el.dataset.top);
-    const bottom = Number(el.dataset.bottom);
-    if (
-      stage &&
-      el.childElementCount &&
-      el.dataset.top != null &&
-      el.dataset.bottom != null &&
-      Number.isFinite(top) &&
-      Number.isFinite(bottom)
-    ) {
+    if (stage && (el.dataset.top != null || el.dataset.bottom != null)) {
+      if (!el.childElementCount) return null;
+      const top = Number(el.dataset.top);
+      const bottom = Number(el.dataset.bottom);
+      if (!Number.isFinite(top) || !Number.isFinite(bottom)) return null;
       const height = Math.max(0, bottom - top);
       if (!(height > 0)) return null;
       const stageRect = stage.getBoundingClientRect();
@@ -75,7 +74,7 @@
         height,
       };
     }
-    if (!(rect.height > 0)) return null;
+    if (!el.childElementCount || !(rect.height > 0)) return null;
     return {
       x: rect.left,
       y: rect.top,
@@ -141,6 +140,13 @@
   }
 
   function pushBounds() {
+    // When the page is hidden (playback paused or manually paused), clear hover
+    // zones so the desktop hover controller restores window alpha to 255 and
+    // never keeps the overlay invisible after playback resumes.
+    if (document.body && document.body.classList.contains("lyrics-window-hidden")) {
+      emitBounds([]);
+      return;
+    }
     const rects = [];
     const lyrics = lyricRect();
     if (lyrics) rects.push(lyrics);
@@ -162,8 +168,10 @@
   const resizeObserver =
     typeof ResizeObserver === "function" ? new ResizeObserver(schedulePush) : null;
   const regionAttrObserver = new MutationObserver(schedulePush);
+  const stageAttrObserver = new MutationObserver(schedulePush);
   const infoAttrObserver = new MutationObserver(schedulePush);
   const deckObserver = new MutationObserver(schedulePush);
+  const bodyAttrObserver = new MutationObserver(schedulePush);
 
   function observeResize(el) {
     if (resizeObserver && el) resizeObserver.observe(el);
@@ -171,8 +179,18 @@
 
   function rebindTargets() {
     const region = liveRegion();
+    const stage = region ? region.closest(".lyric-container") : null;
     const info = findSongInfo();
     const win = document.querySelector(".window");
+
+    if (document.body && document.body !== observedBody) {
+      bodyAttrObserver.disconnect();
+      bodyAttrObserver.observe(document.body, {
+        attributes: true,
+        attributeFilter: ["class"],
+      });
+      observedBody = document.body;
+    }
 
     if (win && win !== observedWindow) {
       deckObserver.disconnect();
@@ -189,8 +207,6 @@
       regionAttrObserver.disconnect();
       if (resizeObserver && observedRegion) {
         resizeObserver.unobserve(observedRegion);
-        const prevStage = observedRegion.closest(".lyric-container");
-        if (prevStage) resizeObserver.unobserve(prevStage);
       }
       observedRegion = region;
       if (region) {
@@ -199,7 +215,21 @@
           attributeFilter: ["data-top", "data-bottom"],
         });
         observeResize(region);
-        observeResize(region.closest(".lyric-container"));
+      }
+    }
+
+    if (stage !== observedStage) {
+      stageAttrObserver.disconnect();
+      if (resizeObserver && observedStage) {
+        resizeObserver.unobserve(observedStage);
+      }
+      observedStage = stage;
+      if (stage) {
+        stageAttrObserver.observe(stage, {
+          attributes: true,
+          attributeFilter: ["class"],
+        });
+        observeResize(stage);
       }
     }
 

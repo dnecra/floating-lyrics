@@ -107,6 +107,13 @@ pub fn reset_layout() {
     GEOMETRY_REV.fetch_add(1, Ordering::Release);
 }
 
+/// Aborts any active hover-hide before the wrapper explicitly reveals the window
+/// at full opacity, preventing a concurrent fade-hide or stale fade-show flicker.
+pub fn on_reveal() {
+    reset_layout();
+    HIDDEN_BY_HOVER.store(false, Ordering::SeqCst);
+}
+
 pub fn set_disabled(disabled: bool) {
     DISABLED.store(disabled, Ordering::SeqCst);
 }
@@ -128,7 +135,10 @@ fn has_layout() -> bool {
 }
 
 fn should_abort_hide() -> bool {
-    INTERACTION_OVERRIDE.load(Ordering::Acquire) || !crate::click_through_enabled() || disabled()
+    INTERACTION_OVERRIDE.load(Ordering::Acquire)
+        || !crate::click_through_enabled()
+        || disabled()
+        || !has_layout()
 }
 
 fn run(window: &WebviewWindow) {

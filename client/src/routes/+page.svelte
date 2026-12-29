@@ -50,11 +50,22 @@
 		void tauriInvoke('close_lyric_control');
 	};
 
-	// Single pause path for the tray toggle and playback pauses: hiding the body
-	// fades the complete page with the shared `lyrics-window-hidden` transition.
-	const hideLyrics = () => document.body.classList.add('lyrics-window-hidden');
-	const showLyrics = () => document.body.classList.remove('lyrics-window-hidden');
-	const toggleLyrics = () => document.body.classList.toggle('lyrics-window-hidden');
+	// Manual pause (tray toggle / console helpers) is kept strictly separate from
+	// playback-driven hiding so pausing/resuming a song never leaves the tray
+	// toggle stuck or fights user intent.
+	let manualHidden = $state(false);
+	let initialWaitTimedOut = $state(false);
+
+	const hideLyrics = () => {
+		manualHidden = true;
+	};
+	const showLyrics = () => {
+		manualHidden = false;
+	};
+	const toggleLyrics = () => {
+		manualHidden = !manualHidden;
+		return manualHidden;
+	};
 
 	onMount(() => {
 		embedded = isTauriWebview();
@@ -65,7 +76,8 @@
 		const consoleWindow = window as Window & {
 			hideLyrics?: () => void;
 			showLyrics?: () => void;
-			toggleLyrics?: () => void;
+			toggleLyrics?: () => boolean;
+			__isLyricsManuallyPaused?: () => boolean;
 			nextLyricsCandidate?: () => Promise<void>;
 			__floatingLyricsHold?: (held: boolean, latched?: boolean) => void;
 			__floatingLyricsCandidatePending?: (pending: boolean) => void;
@@ -73,6 +85,7 @@
 		consoleWindow.hideLyrics = hideLyrics;
 		consoleWindow.showLyrics = showLyrics;
 		consoleWindow.toggleLyrics = toggleLyrics;
+		consoleWindow.__isLyricsManuallyPaused = () => manualHidden;
 		// Switches to the next alternative lyrics version (same as the control bar button).
 		consoleWindow.nextLyricsCandidate = () => server.nextCandidate();
 		// The wrapper's tray action changes the candidate itself: it marks the
@@ -86,20 +99,6 @@
 			// authoritative: drop the page's own hold with it.
 			if (!held) holdFromKeys = false;
 		};
-
-		// The page owns pause visibility (tray toggle, console helpers, and
-		// playback pause/resume all change the body class). Push every change
-		// so the tray checkbox never stays stale.
-		let reportedHidden: boolean | null = null;
-		const reportPauseState = () => {
-			const hidden = body.classList.contains('lyrics-window-hidden');
-			if (hidden === reportedHidden) return;
-			reportedHidden = hidden;
-			void tauriInvoke('set_lyrics_window_hidden', { hidden });
-		};
-		const pauseObserver = new MutationObserver(reportPauseState);
-		pauseObserver.observe(body, { attributes: true, attributeFilter: ['class'] });
-		reportPauseState();
 
 		// DevTools visual controls. These are runtime-only and do not touch saved settings.
 		const root = document.documentElement;
@@ -173,7 +172,7 @@
 		const disconnectServer = server.connect();
 		// A server that neither answers nor refuses must not leave the page hidden for good.
 		const unreachable = setTimeout(() => {
-			if (server.status === 'connecting') showLyrics();
+			if (server.status === 'connecting') initialWaitTimedOut = true;
 		}, 4000);
 		// Wheel resizes the text instead of scrolling: 4px steps, kept inside the
 		// limits the current lyric width allows (see lyric-limits.ts). Wheel down = smaller.
@@ -183,12 +182,12 @@
 			onStep: (steps) => settings.stepFont(-steps)
 		});
 		return () => {
-			pauseObserver.disconnect();
 			document.documentElement.classList.remove('embedded');
 			body.classList.remove('lyrics-window-hidden');
 			if (consoleWindow.hideLyrics === hideLyrics) delete consoleWindow.hideLyrics;
 			if (consoleWindow.showLyrics === showLyrics) delete consoleWindow.showLyrics;
 			if (consoleWindow.toggleLyrics === toggleLyrics) delete consoleWindow.toggleLyrics;
+			delete consoleWindow.__isLyricsManuallyPaused;
 			delete consoleWindow.nextLyricsCandidate;
 			delete consoleWindow.__floatingLyricsCandidatePending;
 			delete consoleWindow.__floatingLyricsHold;
@@ -212,22 +211,28 @@
 	const active = $derived(Math.min(server.active, lines.length - 1));
 	const playing = $derived(!server.paused);
 
-	// Playback-driven visibility uses the same body toggle and fade as the tray's
-	// Pause Lyrics item: the server reports paused, stopped and lost media sessions
-	// alike as isPaused, so the page hides and returns with playback.
-	//
-	// Gated on the socket being open, so an unreachable server leaves the page
-	// visible instead of hiding it. The body starts hidden (app.html), so a page
-	// that loads while nothing plays never flashes. It is only shown or hidden
-	// once the server has actually reported the state; until then, and while a
-	// dropped socket reconnects, it stays as it is.
+	// Effective page visibility combines manual tray pause with live playback
+	// state. The body starts hidden (app.html) until the server reports its
+	// first playback state (or the unreachable timeout fires) so loading while
+	// idle never flashes. Disconnecting clears playback-driven hiding so an
+	// unreachable server never strands the window hidden.
+	const playbackHidden = $derived(
+		server.status === 'open' && server.playbackKnown
+			? server.paused
+			: server.status === 'closed'
+				? false
+				: !initialWaitTimedOut
+	);
+	const windowHidden = $derived(!holdControls && (manualHidden || playbackHidden));
+
 	$effect(() => {
-		if (server.status === 'open' && server.playbackKnown) {
-			if (server.paused) hideLyrics();
-			else showLyrics();
-		} else if (server.status === 'closed') {
-			showLyrics();
-		}
+		document.body.classList.toggle('lyrics-window-hidden', windowHidden);
+	});
+
+	// Mirror only manual pause state into the tray's "Pause Lyrics" checkmark,
+	// so automatic playback pauses never falsely check the tray toggle.
+	$effect(() => {
+		void tauriInvoke('set_lyrics_window_hidden', { hidden: manualHidden });
 	});
 	const DECK_OUT_MS = 380; // a replaced song's lyrics fade out over this long
 	const showRoma = $derived(
@@ -278,6 +283,7 @@
 	class="window"
 	data-pos={settings.position}
 	data-bg={settings.backgroundPreset}
+	data-controls-open={controlsOpen || holdControls}
 	style:--z={settings.zoom}
 	style:--lyric-font={fontCssFamily}
 	style:--line-weight={weight.main}

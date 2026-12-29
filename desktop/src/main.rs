@@ -597,6 +597,7 @@ fn show_overlay(window: &tauri::Window<tauri::Wry>) {
 }
 
 fn reveal(window: &WebviewWindow) {
+    hover::on_reveal();
     window::reveal(window);
     window::set_click_through(
         window,
@@ -690,9 +691,6 @@ fn apply_click_through(app: &AppHandle, enabled: bool) {
 fn set_click_through(app: &AppHandle, enabled: bool) {
     STATE.click_through.store(enabled, Ordering::SeqCst);
     apply_click_through(app, enabled && !interaction_override_active());
-    if let Some(handles) = app.try_state::<tray::TrayHandles>() {
-        let _ = handles.click_through.set_checked(enabled);
-    }
 }
 
 pub(crate) fn toggle_click_through(app: &AppHandle) {

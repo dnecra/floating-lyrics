@@ -97,7 +97,7 @@
 	// down to the buttons counts too, so the pointer can travel there without losing them.
 	const REACH = 24; // px of slack around the region
 	function overRegion(e: PointerEvent): boolean {
-		if (e.target instanceof Element && e.target.closest('.ctl-item, .edge, .font-rail')) return true;
+		if (e.target instanceof Element && e.target.closest('.ctl-item, .lyric-control-close, .edge, .font-rail')) return true;
 		const region = document.querySelector<HTMLElement>('.deck:not([inert]) .lyric-region');
 		const box = region?.getBoundingClientRect();
 		let area: { left: number; right: number; top: number; bottom: number };
@@ -127,7 +127,7 @@
 				right = Math.max(right, rail.right);
 				top = Math.min(top, rail.top);
 			}
-			const items = bar.querySelectorAll('.ctl-item');
+			const items = bar.querySelectorAll('.ctl-item, .lyric-control-close');
 			left = Math.min(left, items[0]?.getBoundingClientRect().left ?? left);
 			right = Math.max(right, items[items.length - 1]?.getBoundingClientRect().right ?? right);
 			bottom = window.innerHeight;
@@ -191,7 +191,7 @@
 			{ duration: 0.22, ease: 'easeOut' }
 		);
 		if (on && !wasShown) {
-			const items = [...bar.querySelectorAll<HTMLElement>('.ctl-item')];
+			const items = [...bar.querySelectorAll<HTMLElement>('.ctl-item, .lyric-control-close')];
 			if (items.length) {
 				const run = ++reveal;
 				animate(
@@ -298,6 +298,20 @@
 	onpointercancel={(e) => { endDrag(e); endSize(e); }}
 />
 
+{#snippet closeButton()}
+	<button
+		class="lyric-control-close"
+		type="button"
+		aria-label="Close lyric control"
+		title="Close lyric control"
+		onclick={closeLyricControl}
+	>
+		<svg viewBox="0 0 16 16" aria-hidden="true">
+			<path d="M3 3 13 13M13 3 3 13" />
+		</svg>
+	</button>
+{/snippet}
+
 <div
 	class="lyric-control"
 	bind:this={bar}
@@ -316,6 +330,10 @@
 		hideSoon();
 	}}
 >
+			{#if showClose && place === 'right'}
+				{@render closeButton()}
+			{/if}
+
 			<button class="ctl-item" type="button" onclick={cyclePlace} aria-label={`Lyrics position: ${place}`}>
 				<svg class="large" viewBox="0 0 16 16" aria-hidden="true">
 					<rect x="1.2" y="2.7" width="13.6" height="10.6" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.3" />
@@ -423,24 +441,14 @@
 				<span class="label">Background · {backgroundPreset}</span>
 			</button>
 
+			{#if showClose && place !== 'right'}
+				{@render closeButton()}
+			{/if}
+
 </div>
 
-{#if showClose}
-	<button
-		class="lyric-control-close"
-		type="button"
-		aria-label="Close lyric control"
-		title="Close lyric control"
-		onclick={closeLyricControl}
-	>
-		<svg viewBox="0 0 16 16" aria-hidden="true">
-			<path d="M3.5 3.5 12.5 12.5M12.5 3.5 3.5 12.5" />
-		</svg>
-	</button>
-{/if}
-
 <!-- lies over the lyric column; its edges are the drag handles -->
-<div class="width-guide" data-visible={open} style:width={`${width}%`} role="group" aria-label="Lyrics width">
+<div class="width-guide" data-visible={open || forceVisible} style:width={`${width}%`} role="group" aria-label="Lyrics width">
 	<div
 		class={`font-rail ${place === 'right' ? 'at-start' : 'at-end'}`}
 		class:sizing={!!sizing}
@@ -499,7 +507,8 @@
 	.lyric-control[data-pos='left'] { justify-content: flex-start; }
 	.lyric-control[data-pos='right'] { justify-content: flex-end; }
 	.lyric-control[data-visible='false'] { opacity: 0; }
-	.lyric-control[data-visible='true'] .ctl-item { pointer-events: auto; }
+	.lyric-control[data-visible='true'] .ctl-item,
+	.lyric-control[data-visible='true'] .lyric-control-close { pointer-events: auto; }
 
 	.ctl-item {
 		position: relative;
@@ -606,49 +615,45 @@
 		transform: translateX(-50%) translateY(0);
 	}
 
-	/* top-right close button shown while Lyric Control is latched from the tray */
+	/* bare X icon on the outer end of the lyric control bar while latched from the tray */
 	.lyric-control-close {
-		position: fixed;
-		top: 16px;
-		right: 16px;
-		z-index: 30;
-		display: grid;
+		flex: 0 0 auto;
+		display: inline-grid;
 		place-items: center;
-		width: calc(var(--dock-h) * 1.1);
-		height: calc(var(--dock-h) * 1.1);
+		width: var(--dock-h);
+		height: var(--dock-h);
 		padding: 0;
-		border-radius: 50%;
-		border: 1px solid rgba(255, 255, 255, 0.2);
-		background: rgba(17, 17, 17, 0.97);
-		color: rgba(255, 255, 255, 0.86);
+		border: 0;
+		background: none;
+		color: rgba(255, 255, 255, 0.78);
+		filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.85));
 		cursor: pointer;
+		pointer-events: none;
 		-webkit-tap-highlight-color: transparent;
 		transition:
-			background 0.18s,
-			border-color 0.18s,
 			color 0.18s,
+			opacity 0.18s,
 			transform 0.18s;
 	}
 	.lyric-control-close:hover {
-		background: rgba(52, 52, 52, 0.99);
-		border-color: rgba(255, 255, 255, 0.35);
 		color: #fff;
-		transform: translateY(-1px);
+		transform: scale(1.12);
 	}
 	.lyric-control-close:active {
-		transform: scale(0.94);
+		transform: scale(0.92);
 	}
 	.lyric-control-close:focus-visible {
 		outline: 2px solid rgba(255, 255, 255, 0.7);
 		outline-offset: 2px;
+		border-radius: 6px;
 	}
 	.lyric-control-close svg {
 		display: block;
-		width: clamp(14px, 0.95vw, 17px);
-		height: clamp(14px, 0.95vw, 17px);
+		width: clamp(16px, 1.05vw, 19px);
+		height: clamp(16px, 1.05vw, 19px);
 		fill: none;
 		stroke: currentColor;
-		stroke-width: 1.8;
+		stroke-width: 1.9;
 		stroke-linecap: round;
 		pointer-events: none;
 	}

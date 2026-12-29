@@ -189,6 +189,18 @@
 		return metrics;
 	}
 
+	let wasHidden = false;
+	function syncVisibility() {
+		const hidden = visuallyHidden();
+		if (hidden === wasHidden) return;
+		wasHidden = hidden;
+		visibility();
+		if (!hidden) {
+			invalidateLayout();
+			layoutTick++;
+		}
+	}
+
 	onMount(() => {
 		let alive = true;
 		const root = document.documentElement;
@@ -197,14 +209,8 @@
 			devFancyDisabled = root.classList.contains('dev-no-fancy');
 		});
 		classObserver.observe(root, { attributes: true, attributeFilter: ['class'] });
-		let wasHidden = visuallyHidden();
-		const bodyObserver = new MutationObserver(() => {
-			const hidden = visuallyHidden();
-			if (hidden === wasHidden) return;
-			wasHidden = hidden;
-			visibility();
-			if (!hidden) { invalidateLayout(); layoutTick++; }
-		});
+		wasHidden = visuallyHidden();
+		const bodyObserver = new MutationObserver(syncVisibility);
 		bodyObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] });
 		void stage.offsetHeight; // lay out once so the font starts loading
 		let waitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -552,6 +558,7 @@
 
 	$effect(() => {
 		// everything that can change where lines should be
+		void lines;
 		void layoutTick;
 		void fancyOff();
 		void zoom;
@@ -734,10 +741,20 @@
 	// A hidden tab freezes animation frames while lines keep changing, and whatever
 	// queued up would all play at once on return. Drop it and place everything.
 	let quietUntil = 0;
+	let stageFadeRun: AnimationPlaybackControls | undefined;
 	function visibility() {
-		if (!visuallyHidden()) quietUntil = performance.now() + QUIET;
+		const hidden = visuallyHidden();
+		if (!hidden) quietUntil = performance.now() + QUIET;
+		stageFadeRun?.stop();
+		stageFadeRun = undefined;
+		if (stage) stage.style.opacity = '';
 		driftRun?.stop();
 		drift.jump(0);
+		if (!hidden && lines.length > 0) {
+			fadeRun?.stop();
+			fade.set(1);
+			if (region) region.style.opacity = '';
+		}
 		region.classList.remove('travelling', 'entering', 'solo');
 		[...waves.keys()].forEach(settle);
 		rows().forEach((el) => rowOf(el).y.jump(lastS));
@@ -758,9 +775,18 @@
 	$effect(() => {
 		void place;
 		void lyricMode;
-		if (calm()) return;
+		if (calm() || visuallyHidden()) {
+			stageFadeRun?.stop();
+			stageFadeRun = undefined;
+			if (stage) stage.style.opacity = '';
+			return;
+		}
+		stageFadeRun?.stop();
 		stage.style.opacity = '0'; // before the next paint, so the re-placed lines are never seen
-		animate(stage, { opacity: [0, 1] }, { duration: 0.5 });
+		stageFadeRun = animate(stage, { opacity: [0, 1] }, { duration: 0.5 });
+		void stageFadeRun.finished.then(() => {
+			if (stage) stage.style.opacity = '';
+		}).catch(() => {});
 	});
 
 	function scrollLines(delta: number) {
@@ -772,7 +798,7 @@
 			const delta = pendingScroll;
 			pendingScroll = 0;
 			const els = rows();
-			if (!els.length || lyricMode === 'single') return;
+			if (!els.length || (lyricMode as LyricMode) === 'single') return;
 			const { follow, floor, ceil } = layout(els, active, stage.clientHeight, null, holding);
 			manual = Math.max(floor, Math.min(ceil, (manual ?? follow) - delta));
 			rest();
@@ -800,7 +826,7 @@
 		if (e.pointerId === drag?.id) drag = null;
 	}
 
-	$effect(() => () => { cancelAnimationFrame(scrollFrame); clearTimeout(timer); clearTimeout(modeFadeTimer); clearTimeout(enterTimer); });
+	$effect(() => () => { stageFadeRun?.stop(); cancelAnimationFrame(scrollFrame); clearTimeout(timer); clearTimeout(modeFadeTimer); clearTimeout(enterTimer); });
 </script>
 
 {#snippet boxes(text: string, start: number, on: boolean)}
@@ -810,7 +836,7 @@
 
 {#snippet chunk(part: Part, i: number, lit: boolean, count: number, romanized: boolean)}<span class="word" class:unsung={i === voice && elapsedMs < part.t} class:note={isNote(part.text)} class:loose={LOOSE.test(part.text)} data-delay={delay(part.k, count, romanized ? 80 + ROW : 80)}>{part.text}{#if lit}<span class="glow" aria-hidden="true">{part.text}</span>{/if}</span>{/snippet}
 
-<svelte:document onvisibilitychange={visibility} />
+<svelte:document onvisibilitychange={syncVisibility} />
 <svelte:window onpointermove={pointermove} onpointerup={pointerend} onpointercancel={pointerend} />
 
 <main

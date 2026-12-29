@@ -19,13 +19,11 @@ pub struct TrayHandles {
     pub status: MenuItem<tauri::Wry>,
     pub local_ipv4: MenuItem<tauri::Wry>,
     pub monitors: Vec<CheckMenuItem<tauri::Wry>>,
-    pub click_through: CheckMenuItem<tauri::Wry>,
     pub always_on_top: CheckMenuItem<tauri::Wry>,
     pub hover_hide: CheckMenuItem<tauri::Wry>,
     pub fancy: CheckMenuItem<tauri::Wry>,
     pub blur: CheckMenuItem<tauri::Wry>,
     pub pause: CheckMenuItem<tauri::Wry>,
-    pub show_debug: CheckMenuItem<tauri::Wry>,
     pub lyric_control: CheckMenuItem<tauri::Wry>,
 }
 
@@ -70,8 +68,6 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
     }
 
     let window_separator = PredefinedMenuItem::separator(app)?;
-    let click_through =
-        CheckMenuItem::with_id(app, "click_through", "Click-through", true, true, None::<&str>)?;
     let always_on_top = CheckMenuItem::with_id(
         app,
         "always_on_top",
@@ -121,8 +117,6 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
     };
     let restart = MenuItem::with_id(app, "restart_server", restart_label, true, None::<&str>)?;
     let restart_app = MenuItem::with_id(app, "restart_app", "Restart App", true, None::<&str>)?;
-    let show_debug =
-        CheckMenuItem::with_id(app, "show_debug", "Show Debug", true, false, None::<&str>)?;
     let end_separator = PredefinedMenuItem::separator(app)?;
     let lyric_control = CheckMenuItem::with_id(
         app,
@@ -158,7 +152,6 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
             }
             items.push(&window_separator);
         }
-        items.push(&click_through);
         items.push(&always_on_top);
         items.push(&hover_hide);
         items.push(&visuals_separator);
@@ -168,7 +161,6 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
         items.push(&pause);
         items.push(&restart);
         items.push(&restart_app);
-        items.push(&show_debug);
         items.push(&end_separator);
         items.push(&lyric_control);
         items.push(&lyric_control_separator);
@@ -182,13 +174,11 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
         status,
         local_ipv4,
         monitors,
-        click_through,
         always_on_top,
         hover_hide,
         fancy,
         blur,
         pause,
-        show_debug,
         lyric_control,
     });
 
@@ -218,7 +208,6 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                 .opener()
                 .open_url(crate::active_browser_url(), None::<&str>);
         }
-        "click_through" => crate::toggle_click_through(app),
         "lyric_control" => {
             crate::set_lyric_control_latched(app, !crate::lyric_control_latched());
         }
@@ -263,20 +252,12 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
         ),
         "pause_lyrics" => crate::eval_bool(
             app,
-            "window.toggleLyrics && window.toggleLyrics(); \
-             document.body.classList.contains('lyrics-window-hidden')",
+            "window.toggleLyrics ? !!window.toggleLyrics() : null",
             |app, hidden| {
                 if let Some(handles) = app.try_state::<TrayHandles>() {
-                    let _ = handles.pause.set_checked(hidden == Some(true));
-                }
-            },
-        ),
-        "show_debug" => crate::eval_bool(
-            app,
-            "window.setDebugPillVisible ? window.setDebugPillVisible() : null",
-            |app, visible| {
-                if let Some(handles) = app.try_state::<TrayHandles>() {
-                    let _ = handles.show_debug.set_checked(visible == Some(true));
+                    if let Some(hidden) = hidden {
+                        let _ = handles.pause.set_checked(hidden);
+                    }
                 }
             },
         ),
@@ -320,19 +301,18 @@ pub fn update_server_status(app: &AppHandle, status: &server::Status) {
     }
 }
 
-/// Syncs page-owned toggle checkmarks (fancy, blur, pause, debug pill) after a
-/// page load so the tray always reflects actual persisted page state.
+/// Syncs page-owned toggle checkmarks (fancy, blur, pause) after a page load
+/// so the tray always reflects actual persisted page state.
 pub fn sync_page_toggles(app: &AppHandle) {
     let script = r#"(() => {
         const root = document.documentElement;
         const body = document.body;
-        let debug = false;
-        try { debug = localStorage.getItem('lyricScrollerDebugPillVisible') === 'true'; } catch (_) {}
         return {
             fancy: !(root && root.classList.contains('dev-no-fancy')),
             blur: !(root && root.classList.contains('dev-no-blur')),
-            pause: !!(body && body.classList.contains('lyrics-window-hidden')),
-            debug
+            pause: !!(window.__isLyricsManuallyPaused
+                ? window.__isLyricsManuallyPaused()
+                : (body && body.classList.contains('lyrics-window-hidden')))
         };
     })()"#;
 
@@ -350,7 +330,6 @@ pub fn sync_page_toggles(app: &AppHandle) {
         let _ = handles.fancy.set_checked(flag("fancy", true));
         let _ = handles.blur.set_checked(flag("blur", true));
         let _ = handles.pause.set_checked(flag("pause", false));
-        let _ = handles.show_debug.set_checked(flag("debug", false));
     });
 }
 

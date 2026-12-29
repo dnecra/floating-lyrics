@@ -261,6 +261,9 @@ impl SongState {
                 let updated = Value::Object(updated);
                 self.latest = Some(updated.clone());
                 self.last_playback_paused = Some(true);
+                if let Some(snapshot) = self.last_snapshot.as_mut() {
+                    snapshot.is_paused = true;
+                }
                 messages.push(json!({"type": "playback_updated", "data": updated}));
             }
             return messages;
@@ -284,6 +287,20 @@ impl SongState {
         messages
     }
 
+    /// True when `song_data` is the same track as `self.latest` whose `album`
+    /// just transitioned from empty to populated (late metadata enrichment, not
+    /// a half-updated track skip).
+    fn is_album_refinement(&self, song_data: &Value) -> bool {
+        self.latest.as_ref().is_some_and(|latest| {
+            let title = truthy_string(latest.get("title"));
+            !title.is_empty()
+                && title == truthy_string(song_data.get("title"))
+                && truthy_string(latest.get("artist")) == truthy_string(song_data.get("artist"))
+                && truthy_string(latest.get("album")).is_empty()
+                && !truthy_string(song_data.get("album")).is_empty()
+        })
+    }
+
     /// False while a new song has not yet lasted long enough to be trusted.
     fn song_confirmed(&mut self, song_data: &Value, now_ms: i64) -> bool {
         let id = value_string(song_data.get("videoId"));
@@ -291,6 +308,10 @@ impl SongState {
             return true; // the first song has nothing to flicker against
         };
         if value_string(latest.get("videoId")) == id {
+            self.pending_song = None;
+            return true;
+        }
+        if self.is_album_refinement(song_data) {
             self.pending_song = None;
             return true;
         }
@@ -320,7 +341,9 @@ impl SongState {
             let value = value_string(song_data.get("videoId"));
             value.trim().to_string()
         };
-        let song_changed = !next_video_id.is_empty() && next_video_id != previous_video_id;
+        let album_refinement = self.is_album_refinement(&song_data);
+        let song_changed =
+            !next_video_id.is_empty() && next_video_id != previous_video_id && !album_refinement;
         if song_changed {
             self.guard_video_id = Some(next_video_id.clone());
             self.guard_started_at = now_ms;
@@ -467,6 +490,54 @@ mod tests {
         assert_eq!(first[0]["data"]["isPaused"], true);
         let second = state.on_payload(&no_session, 3000);
         assert_eq!(second.len(), 1);
+    }
+
+    #[test]
+    fn resume_after_no_session_emits_song_and_playback_updated() {
+        let mut state = SongState::default();
+        state.on_payload(&payload(30.0, false), 1000);
+        // Session temporarily lost (e.g. player paused/recreated session).
+        state.on_payload(
+            &json!({"hasSession": false, "noSessionReason": "no_sessions"}),
+            2000,
+        );
+        // Resuming the same song at the same second must still emit both
+        // song_updated and playback_updated with isPaused: false.
+        let resumed = state.on_payload(&payload(30.0, false), 3000);
+        let types: Vec<&str> = resumed
+            .iter()
+            .map(|m| m["type"].as_str().unwrap())
+            .collect();
+        assert!(types.contains(&"song_updated"));
+        assert!(types.contains(&"playback_updated"));
+        assert_eq!(resumed[0]["data"]["isPaused"], json!(false));
+    }
+
+    #[test]
+    fn late_album_arriving_for_same_track_is_not_held_or_rewound() {
+        let mut state = SongState::default();
+        let mut first = payload(12.0, false);
+        first["videoId"] = json!("vid_no_album");
+        first["album"] = json!("");
+        state.on_payload(&first, 1000);
+        // Clear initial timing guard.
+        let mut later = first.clone();
+        later["elapsedSeconds"] = json!(15.0);
+        state.on_payload(&later, 3000);
+
+        // Album arrives 200 ms later with a new hashed videoId, same title+artist.
+        let mut enriched = later.clone();
+        enriched["videoId"] = json!("vid_with_album");
+        enriched["album"] = json!("Real Album");
+        enriched["elapsedSeconds"] = json!(15.2);
+        let messages = state.on_payload(&enriched, 3200);
+        assert!(
+            messages.iter().any(|m| m["type"] == "song_updated"),
+            "late album should broadcast immediately without 2.5s SAME_TITLE_HOLD_MS"
+        );
+        let updated = messages.iter().find(|m| m["type"] == "song_updated").unwrap();
+        assert_eq!(updated["data"]["album"], json!("Real Album"));
+        assert_eq!(updated["data"]["elapsedSeconds"], json!(15.2));
     }
 
     #[test]

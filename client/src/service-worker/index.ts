@@ -8,7 +8,12 @@ const FONTS = 'fonts';
 const FILES = [...immutable, ...assets, ...prerendered].map((f) => new URL(`./${f.path.replace(/^\//, '')}`, location.href).pathname);
 
 self.addEventListener('install', (event) => {
-	event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(FILES)));
+	event.waitUntil(
+		caches
+			.open(CACHE)
+			.then((cache) => cache.addAll(FILES))
+			.then(() => self.skipWaiting())
+	);
 });
 
 self.addEventListener('activate', (event) => {
@@ -16,6 +21,7 @@ self.addEventListener('activate', (event) => {
 		caches
 			.keys()
 			.then((keys) => Promise.all(keys.filter((k) => k !== CACHE && k !== FONTS).map((k) => caches.delete(k))))
+			.then(() => self.clients.claim())
 	);
 });
 

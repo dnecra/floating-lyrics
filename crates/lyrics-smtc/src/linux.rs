@@ -16,9 +16,9 @@ use zbus::zvariant::{OwnedValue, Value as ZValue};
 
 use crate::{
     cover_aspect_ratio, detect_mime, is_active_status, is_browser_session,
-    is_music_eligible_session, now_ms, prefer_previous_session, select_best_session,
-    stable_video_id, MediaPlaybackType, MediaSource, PlaybackStatus, SessionSnapshot, SmtcPayload,
-    STALE_PLAYING_MS,
+    is_definitely_not_music, is_music_eligible_session, now_ms, prefer_previous_session,
+    select_best_session, stable_video_id, MediaPlaybackType, MediaSource, PlaybackStatus,
+    SessionSnapshot, SmtcPayload, STALE_PLAYING_MS,
 };
 
 const PLAYING_POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -197,7 +197,8 @@ impl LinuxMediaSource {
         let payload = SmtcPayload {
             has_session: true,
             no_session_reason: None,
-            is_music_eligible: is_music_eligible_session(&chosen.snapshot),
+            is_music_eligible: is_music_eligible_session(&chosen.snapshot)
+                || !is_definitely_not_music(&chosen.snapshot),
             video_id: Some(video_id),
             title: Some(chosen.snapshot.title.clone()),
             artist: Some(chosen.snapshot.artist.clone()),

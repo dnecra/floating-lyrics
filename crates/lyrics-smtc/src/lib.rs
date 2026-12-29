@@ -608,7 +608,11 @@ pub fn try_get_image_dimensions(data: &[u8]) -> Option<(i64, i64)> {
                 continue;
             }
             let marker = data[i + 1];
-            if marker == 0xD8 || marker == 0xD9 {
+            if marker == 0xFF {
+                i += 1;
+                continue;
+            }
+            if marker == 0x00 || marker == 0x01 || (0xD0..=0xD9).contains(&marker) {
                 i += 2;
                 continue;
             }
@@ -641,6 +645,13 @@ pub fn try_get_image_dimensions(data: &[u8]) -> Option<(i64, i64)> {
         }
         if !(data[8] == 0x57 && data[9] == 0x45 && data[10] == 0x42 && data[11] == 0x50) {
             return None;
+        }
+        if data[12] == 0x56 && data[13] == 0x50 && data[14] == 0x38 && data[15] == 0x20 {
+            if data[23] == 0x9D && data[24] == 0x01 && data[25] == 0x2A {
+                let width = ((data[26] as i64) | ((data[27] as i64) << 8)) & 0x3FFF;
+                let height = ((data[28] as i64) | ((data[29] as i64) << 8)) & 0x3FFF;
+                return (width > 0 && height > 0).then_some((width, height));
+            }
         }
         if data[12] == 0x56 && data[13] == 0x50 && data[14] == 0x38 && data[15] == 0x58 {
             let width = 1 + data[24] as i64 + ((data[25] as i64) << 8) + ((data[26] as i64) << 16);
@@ -947,6 +958,34 @@ mod tests {
     fn gif_dimensions_are_little_endian() {
         let data = [0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x20, 0x00, 0x10, 0x00];
         assert_eq!(try_get_image_dimensions(&data), Some((32, 16)));
+    }
+
+    #[test]
+    fn jpeg_dimensions_are_found_after_exif_and_fill_bytes() {
+        let mut data = vec![0xFF, 0xD8]; // SOI
+        // APP1 segment of 120 bytes (pushes SOF0 well past 64 bytes)
+        data.extend_from_slice(&[0xFF, 0xE1, 0x00, 0x78]);
+        data.resize(data.len() + 118, 0x00);
+        // Extra 0xFF fill byte before SOF0 (600x600)
+        data.extend_from_slice(&[0xFF, 0xFF, 0xC0, 0x00, 0x11, 0x08]);
+        data.extend_from_slice(&600u16.to_be_bytes());
+        data.extend_from_slice(&600u16.to_be_bytes());
+        data.resize(data.len() + 10, 0x00);
+        assert_eq!(try_get_image_dimensions(&data), Some((600, 600)));
+        assert_eq!(cover_aspect_ratio(&data), Some(1.0));
+    }
+
+    #[test]
+    fn lossy_webp_vp8_dimensions_are_parsed() {
+        let mut data = vec![0u8; 30];
+        data[0..4].copy_from_slice(b"RIFF");
+        data[8..12].copy_from_slice(b"WEBP");
+        data[12..16].copy_from_slice(b"VP8 ");
+        data[23..26].copy_from_slice(&[0x9D, 0x01, 0x2A]);
+        data[26..28].copy_from_slice(&500u16.to_le_bytes());
+        data[28..30].copy_from_slice(&500u16.to_le_bytes());
+        assert_eq!(try_get_image_dimensions(&data), Some((500, 500)));
+        assert_eq!(cover_aspect_ratio(&data), Some(1.0));
     }
 
     #[test]

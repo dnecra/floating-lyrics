@@ -90,6 +90,7 @@ fn language_code(language: lingua::Language) -> &'static str {
         Language::Thai => "th",
         Language::Turkish => "tr",
         Language::Vietnamese => "vi",
+        #[allow(unreachable_patterns)]
         _ => "",
     }
 }

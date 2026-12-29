@@ -86,12 +86,45 @@ body.lyrics-window-hidden {
 }
 /* ---- layout ----------------------------------------------------------
    .window is a two-row grid: lyrics on top; song info and controls share the bottom cell. */
+@property --backdrop-x { syntax: '<percentage>'; inherits: false; initial-value: 50%; }
+@property --backdrop-y { syntax: '<percentage>'; inherits: false; initial-value: 62%; }
+
 .window {
 	--dock-h: clamp(30px, 1.6vw, 40px); /* song info, cover and buttons */
-	position: relative; height: 100%; overflow: hidden; color: var(--ink); text-align: center;
+	position: relative; isolation: isolate; height: 100%; overflow: hidden; color: var(--ink); text-align: center;
 	display: grid; grid-template: minmax(0, 1fr) var(--dock-h) / minmax(0, 1fr);
 	row-gap: 8px; padding: 21px;
 	transition: --ink 2s ease, --ink-bright 2s ease, --text-bg 2s ease;
+}
+/* Circular gradient backdrop behind the active lyric & control area whenever Lyric Control is visible. */
+.window::before {
+	content: '';
+	position: absolute;
+	inset: 0;
+	z-index: -1;
+	pointer-events: none;
+	--backdrop-x: 50%;
+	--backdrop-y: 62%;
+	background: radial-gradient(
+		circle max(52vw, 68vh) at var(--backdrop-x) var(--backdrop-y),
+		rgba(0, 0, 0, 0.9) 0%,
+		rgba(0, 0, 0, 0.72) 32%,
+		rgba(0, 0, 0, 0.28) 60%,
+		transparent 100%
+	);
+	opacity: 0;
+	transition:
+		opacity 0.28s ease,
+		--backdrop-x 0.45s cubic-bezier(0.22, 1, 0.36, 1),
+		--backdrop-y 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.window[data-pos='left']::before { --backdrop-x: 16%; --backdrop-y: 78%; }
+.window[data-pos='middle']::before { --backdrop-x: 50%; --backdrop-y: 62%; }
+.window[data-pos='right']::before { --backdrop-x: 84%; --backdrop-y: 78%; }
+.window[data-controls-open='true']::before { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+	.window,
+	.window::before { transition: none; }
 }
 .window[data-pos='left'] { text-align: left; }
 .window[data-pos='right'] { text-align: right; }

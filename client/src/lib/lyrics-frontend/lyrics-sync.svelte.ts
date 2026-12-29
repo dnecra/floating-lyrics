@@ -152,7 +152,17 @@ export class LyricsSync {
 			return;
 		}
 
-		const changed = this.song?.videoId !== videoId;
+		// Late album arrival hashes to a new videoId for the same title+artist.
+		// Refine metadata in place instead of wiping/re-entering the lyrics deck.
+		const sameTrackRefinement =
+			!!this.song &&
+			this.song.videoId !== videoId &&
+			!!this.song.title &&
+			this.song.title === (next.title ?? '') &&
+			this.song.artist === (next.artist ?? '') &&
+			!(this.song.album ?? '').trim() &&
+			!!(next.album ?? '').trim();
+		const changed = this.song?.videoId !== videoId && !sameTrackRefinement;
 		if (changed) {
 			this.lastSongChangeAt = performance.now();
 			this.#baseAt = 0; // no drift across songs
@@ -184,7 +194,15 @@ export class LyricsSync {
 		this.#syncActive(this.elapsed); // a seek while paused must still move the lyrics
 		// paused, no progress samples follow: what we were given is all there is
 		if (changed && merged.isPaused) this.#settlePosition();
-		if (changed) void this.fetchLyrics(merged);
+		// Also retry fetching if an earlier message for this song arrived before
+		// artist/title were populated (state remained 'idle'), or if album
+		// metadata arrived before lyrics loaded.
+		if (
+			changed ||
+			(!this.lines.length && (this.state === 'idle' || sameTrackRefinement))
+		) {
+			void this.fetchLyrics(merged);
+		}
 	}
 
 	/** `song_progress` payloads. */

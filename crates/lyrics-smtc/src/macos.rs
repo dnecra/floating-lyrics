@@ -18,8 +18,9 @@ use serde_json::Value;
 
 use crate::{
     cover_aspect_ratio, detect_mime, is_active_status, is_browser_session,
-    is_music_eligible_session, now_ms, prefer_previous_session, select_best_session,
-    stable_video_id, MediaPlaybackType, MediaSource, PlaybackStatus, SessionSnapshot, SmtcPayload,
+    is_definitely_not_music, is_music_eligible_session, now_ms, prefer_previous_session,
+    select_best_session, stable_video_id, MediaPlaybackType, MediaSource, PlaybackStatus,
+    SessionSnapshot, SmtcPayload,
 };
 
 const PLAYING_POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -196,7 +197,8 @@ impl MacosMediaSource {
         let payload = SmtcPayload {
             has_session: true,
             no_session_reason: None,
-            is_music_eligible: is_music_eligible_session(&chosen.snapshot),
+            is_music_eligible: is_music_eligible_session(&chosen.snapshot)
+                || !is_definitely_not_music(&chosen.snapshot),
             video_id: Some(video_id),
             title: Some(chosen.snapshot.title.clone()),
             artist: Some(chosen.snapshot.artist.clone()),
