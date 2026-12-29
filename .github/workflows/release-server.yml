@@ -1,4 +1,4 @@
-name: Release
+name: Release Server
 
 on:
   push:
@@ -14,7 +14,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: release
+  group: release-server
   cancel-in-progress: false
 
 defaults:
@@ -77,7 +77,6 @@ jobs:
               }
             }
 
-            # A failed earlier run can leave a tag behind without a release.
             while (git tag -l $tag) {
               $version = [version]$tag.TrimStart('v')
               $tag = "v$($version.Major).$($version.Minor).$($version.Build + 1)"
@@ -88,7 +87,7 @@ jobs:
         $plainVersion = $tag.TrimStart('v')
         Add-Content -Path $env:GITHUB_OUTPUT -Value "tag=$tag" -Encoding ascii
         Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$plainVersion" -Encoding ascii
-        Write-Host "Release tag: $tag (version $plainVersion)"
+        Write-Host "Server release tag: $tag (version $plainVersion)"
 
   build-server:
     needs: prepare
@@ -104,8 +103,7 @@ jobs:
       uses: Swatinem/rust-cache@v2
 
     # The server itself is pure Rust, but build.rs compiles the Svelte web
-    # client with npm and embeds it into the exe on every build, so the release
-    # build needs Node.js.
+    # client with npm and embeds it into the exe on every build.
     - name: Setup Node.js
       uses: actions/setup-node@v7
       with:
@@ -122,7 +120,6 @@ jobs:
         # Floating Lyrics Desktop prefers floating-lyrics-server.exe when fetching updates.
         Copy-Item target/release/lyric-server.exe dist/floating-lyrics-server.exe
 
-        # 7-Zip ships with windows-latest; fall back to its install path if it is not on PATH.
         $sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue).Source
         if (-not $sevenZip) { $sevenZip = "C:\Program Files\7-Zip\7z.exe" }
         Push-Location dist
@@ -131,9 +128,6 @@ jobs:
 
         Get-ChildItem dist -File | Select-Object Name, Length | Format-Table -AutoSize
 
-    # Run the exe from a folder that also holds a stale client copy: the client
-    # embedded in the exe must win, and the URLs Floating Lyrics depends on
-    # must work.
     - name: Smoke test
       run: |
         $dir = "smoke"
@@ -171,77 +165,29 @@ jobs:
           dist/floating-lyrics-server.7z
         if-no-files-found: error
 
-  build-desktop:
-    needs: prepare
-    runs-on: windows-latest
-
-    steps:
-    - uses: actions/checkout@v7
-
-    - name: Setup Rust
-      uses: dtolnay/rust-toolchain@stable
-
-    - name: Cache Rust build
-      uses: Swatinem/rust-cache@v2
-      with:
-        workspaces: desktop
-
-    - name: Setup Node.js
-      uses: actions/setup-node@v7
-      with:
-        node-version: 24
-
-    - name: Build Tauri NSIS installer
-      working-directory: desktop
-      env:
-        RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-      run: |
-        # Stamp the release version into the Tauri bundle for this build without modifying git.
-        $overrideFile = "tauri.release.conf.json"
-        @{ version = $env:RELEASE_VERSION } | ConvertTo-Json | Set-Content -Path $overrideFile -Encoding ascii
-        npx --yes @tauri-apps/cli@2 build --config $overrideFile
-        Remove-Item -Path $overrideFile -Force -ErrorAction SilentlyContinue
-
-    - name: Collect desktop installer
-      run: |
-        New-Item -ItemType Directory -Force -Path dist-desktop | Out-Null
-        $installers = Get-ChildItem "desktop/target/release/bundle/nsis" -Filter "*.exe" -File
-        if (-not $installers) {
-          throw "No NSIS installer found in desktop/target/release/bundle/nsis"
-        }
-        Copy-Item $installers.FullName -Destination dist-desktop/
-        Get-ChildItem dist-desktop -File | Select-Object Name, Length | Format-Table -AutoSize
-
-    - name: Upload desktop artifacts
-      uses: actions/upload-artifact@v4
-      with:
-        name: desktop-dist
-        path: dist-desktop/*.exe
-        if-no-files-found: error
-
   release:
-    needs: [ prepare, build-server, build-desktop ]
+    needs: [ prepare, build-server ]
     runs-on: ubuntu-latest
 
     steps:
-    - name: Download all artifacts
+    - name: Download server artifacts
       uses: actions/download-artifact@v4
       with:
+        name: server-dist
         path: release-assets
-        merge-multiple: true
 
     - name: List release assets
       run: ls -lh release-assets
 
-    # Both server and desktop Windows assets are published together in a single
-    # release so desktop/src/server.rs always finds the matching server binary
-    # under /releases/latest.
+    # Marked as latest so desktop/src/server.rs always resolves the newest
+    # floating-lyrics-server.exe via /releases/latest.
     - name: Create GitHub release
       uses: softprops/action-gh-release@v3
       with:
         tag_name: ${{ needs.prepare.outputs.tag }}
         target_commitish: ${{ github.sha }}
-        name: ${{ needs.prepare.outputs.tag }}
+        name: Server ${{ needs.prepare.outputs.tag }}
         generate_release_notes: true
+        make_latest: true
         fail_on_unmatched_files: true
         files: release-assets/*

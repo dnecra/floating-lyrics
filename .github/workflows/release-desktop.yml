@@ -1,0 +1,126 @@
+name: Release Desktop
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Desktop version (example: 2.1.0). Leave empty to use desktop/tauri.conf.json.'
+        required: false
+        type: string
+      tag:
+        description: 'Optional release tag (defaults to desktop-v<version>).'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-desktop
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  build-desktop:
+    runs-on: windows-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Determine desktop version and tag
+      id: version
+      env:
+        VERSION_INPUT: ${{ github.event.inputs.version }}
+        TAG_INPUT: ${{ github.event.inputs.tag }}
+      run: |
+        $ver = "$env:VERSION_INPUT".Trim().TrimStart('v')
+        if (-not $ver) {
+          $conf = Get-Content -Raw desktop/tauri.conf.json | ConvertFrom-Json
+          $ver = "$($conf.version)".Trim()
+        }
+        if ($ver -notmatch '^\d+\.\d+\.\d+$') {
+          throw "Version '$ver' must look like 2.1.0"
+        }
+
+        $tag = "$env:TAG_INPUT".Trim()
+        if (-not $tag) {
+          $tag = "desktop-v$ver"
+        }
+
+        Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$ver" -Encoding ascii
+        Add-Content -Path $env:GITHUB_OUTPUT -Value "tag=$tag" -Encoding ascii
+        Write-Host "Desktop release tag: $tag (version $ver)"
+
+    - name: Setup Rust
+      uses: dtolnay/rust-toolchain@stable
+
+    - name: Cache Rust build
+      uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: desktop
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v7
+      with:
+        node-version: 24
+
+    - name: Build Tauri NSIS installer
+      working-directory: desktop
+      env:
+        RELEASE_VERSION: ${{ steps.version.outputs.version }}
+      run: |
+        # Stamp the manual version into the Tauri bundle for this build without modifying git.
+        $overrideFile = "tauri.release.conf.json"
+        @{ version = $env:RELEASE_VERSION } | ConvertTo-Json | Set-Content -Path $overrideFile -Encoding ascii
+        npx --yes @tauri-apps/cli@2 build --config $overrideFile
+        Remove-Item -Path $overrideFile -Force -ErrorAction SilentlyContinue
+
+    - name: Collect desktop installer
+      run: |
+        New-Item -ItemType Directory -Force -Path dist-desktop | Out-Null
+        $installers = Get-ChildItem "desktop/target/release/bundle/nsis" -Filter "*.exe" -File
+        if (-not $installers) {
+          throw "No NSIS installer found in desktop/target/release/bundle/nsis"
+        }
+        Copy-Item $installers.FullName -Destination dist-desktop/
+        Get-ChildItem dist-desktop -File | Select-Object Name, Length | Format-Table -AutoSize
+
+    - name: Upload desktop artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: desktop-dist
+        path: dist-desktop/*.exe
+        if-no-files-found: error
+
+  release:
+    needs: [ build-desktop ]
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Download desktop artifacts
+      uses: actions/download-artifact@v4
+      with:
+        name: desktop-dist
+        path: release-assets
+
+    - name: List release assets
+      run: ls -lh release-assets
+
+    # Kept as non-latest so /releases/latest continues pointing to the server
+    # release that desktop/src/server.rs auto-downloads from.
+    - name: Create GitHub release
+      uses: softprops/action-gh-release@v3
+      with:
+        tag_name: ${{ needs.build-desktop.outputs.tag }}
+        target_commitish: ${{ github.sha }}
+        name: Desktop ${{ needs.build-desktop.outputs.tag }}
+        generate_release_notes: true
+        make_latest: false
+        fail_on_unmatched_files: true
+        files: release-assets/*

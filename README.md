@@ -3,7 +3,6 @@
 
 [![Latest Release](https://img.shields.io/github/v/release/dnecra/floating-lyrics?style=flat-square)](https://github.com/dnecra/floating-lyrics/releases/latest)
 [![Platforms](https://img.shields.io/badge/Platforms-Windows-2ea44f?style=flat-square)](https://github.com/dnecra/floating-lyrics/releases/latest)
-[![CI](https://img.shields.io/github/actions/workflow/status/dnecra/floating-lyrics/ci.yml?label=CI&style=flat-square)](https://github.com/dnecra/floating-lyrics/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](Cargo.toml)
 
 A lightweight, **floating lyrics overlay** for **Windows**.
@@ -136,7 +135,8 @@ cargo tauri build
 
 ### Releases
 
-Pushing a version tag (`v*`, e.g. `git tag v2.2.0 && git push origin v2.2.0`) or running **Actions → Release** triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds and publishes the Windows server binary and desktop installer together in a single GitHub Release so the auto-updater finds the matching server binary automatically.
+- **Server** ([`.github/workflows/release-server.yml`](.github/workflows/release-server.yml)): Triggered automatically by pushing a version tag (`v*`, e.g. `git tag v2.2.0 && git push origin v2.2.0`) or manually via **Actions → Release Server**. Marked as the **latest** release so the desktop app's auto-updater finds `floating-lyrics-server.exe`.
+- **Desktop client** ([`.github/workflows/release-desktop.yml`](.github/workflows/release-desktop.yml)): Triggered manually via **Actions → Release Desktop** with an optional `version` (defaults to `desktop/tauri.conf.json`) and `tag` (defaults to `desktop-v<version>`). Published with `make_latest: false` so it never overrides the latest server release.
 
 </details>
 
