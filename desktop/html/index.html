@@ -3,15 +3,215 @@
   <head>
     <meta charset="utf-8" />
     <title>Floating Lyrics</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700;900&display=swap"
+    />
     <style>
+      :root {
+        --ink: #ffffff;
+        --ink-bright: #ffffff;
+        --text-bg: rgba(18, 18, 18, 1);
+        --text-bg-inset: 0.15em;
+        color-scheme: normal;
+      }
+
+      * {
+        box-sizing: border-box;
+        margin: 0;
+      }
+
       html,
       body {
         height: 100%;
         margin: 0;
         background: transparent;
         overflow: hidden;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+
+      .window {
+        --dock-h: clamp(30px, 1.6vw, 40px);
+        position: relative;
+        isolation: isolate;
+        height: 100%;
+        overflow: hidden;
+        color: var(--ink);
+        display: grid;
+        grid-template: minmax(0, 1fr) var(--dock-h) / minmax(0, 1fr);
+        row-gap: 8px;
+        padding: 21px;
+      }
+
+      .song-info {
+        grid-area: 2 / 1;
+        align-self: center;
+        height: var(--dock-h);
+        font-family: 'Inter Tight Variable', 'Inter Tight', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        flex: none;
+        position: relative;
+        display: grid;
+        grid-template: 100% / minmax(0, 1fr);
+        width: 100%;
+        font-weight: 700;
+        line-height: 1.3;
+      }
+
+      .lyrics-loader {
+        grid-area: 1 / 1;
+        align-self: center;
+        display: flex;
+        align-items: center;
+        justify-content: flex-start;
+        width: 100%;
+        height: 100%;
+        font-size: clamp(10px, 0.521vw, 12px);
+        font-weight: 600;
+        line-height: 1.3;
+        white-space: nowrap;
+        pointer-events: none;
+        opacity: 0;
+        transform: translateY(10px);
+        visibility: hidden;
+        transition: opacity 0.22s ease-out, transform 0.22s ease-out, visibility 0s 0.22s;
+      }
+
+      .lyrics-loader[data-visible='true'] {
+        opacity: 1;
+        transform: translateY(0);
+        visibility: visible;
+        transition: opacity 0.22s ease-out, transform 0.22s ease-out, visibility 0s;
+      }
+
+      .loader-card {
+        display: flex;
+        align-items: center;
+        justify-content: flex-start;
+        gap: clamp(16px, 0.833vw, 21px);
+        min-width: 0;
+      }
+
+      .loader-cover {
+        flex: none;
+        width: var(--dock-h);
+        height: var(--dock-h);
+        border-radius: 50%;
+        border: 1.5px solid color-mix(in srgb, var(--ink) 22%, transparent);
+        border-top-color: var(--ink);
+        animation: spin 0.9s linear infinite;
+      }
+
+      .song-text {
+        min-width: 0;
+      }
+
+      .title,
+      .artist {
+        min-width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+      }
+
+      .title {
+        color: var(--ink-bright);
+        font-size: clamp(12px, 0.625vw, 15px);
+        font-weight: 900;
+        line-height: 1.3;
+      }
+
+      .artist {
+        color: var(--ink);
+        font-size: clamp(10px, 0.521vw, 12px);
+        font-weight: 600;
+        margin-top: 1px;
+      }
+
+      .word {
+        display: inline-block;
+        position: relative;
+        isolation: isolate;
+        white-space: nowrap;
+        padding: 0 var(--text-bg-inset);
+      }
+
+      .word::before {
+        content: '';
+        position: absolute;
+        inset: 0.04em 0 -0.01em 0;
+        z-index: -1;
+        background: var(--text-bg);
+        border-radius: 0.15em;
+        pointer-events: none;
+      }
+
+      .sep {
+        display: inline-block;
+        margin: 0 0.6em;
+      }
+
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .lyrics-loader,
+        .lyrics-loader[data-visible='true'] {
+          transition: none;
+        }
+        .loader-cover {
+          animation: none;
+        }
       }
     </style>
   </head>
-  <body></body>
+  <body>
+    <div class="window">
+      <div class="song-info">
+        <div class="lyrics-loader" id="server-loader" data-visible="false" aria-hidden="true">
+          <div class="loader-card">
+            <div class="loader-cover" aria-hidden="true"></div>
+            <div class="song-text">
+              <p class="title"><span class="word" id="loader-title">Downloading latest server...</span></p>
+              <p class="artist" id="loader-sub-wrap" hidden><span class="word" id="loader-sub"></span></p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script>
+      window.__floatingLyricsDownloadProgress = function (show, version, percent) {
+        var el = document.getElementById('server-loader');
+        var subWrap = document.getElementById('loader-sub-wrap');
+        var sub = document.getElementById('loader-sub');
+        if (!el || !subWrap || !sub) return;
+        el.setAttribute('data-visible', show ? 'true' : 'false');
+        el.setAttribute('aria-hidden', show ? 'false' : 'true');
+        if (!show) return;
+        var parts = [];
+        if (version) parts.push(String(version));
+        if (typeof percent === 'number' && isFinite(percent)) {
+          parts.push(Math.max(0, Math.min(100, Math.round(percent))) + '%');
+        }
+        sub.textContent = '';
+        if (parts.length === 0) {
+          subWrap.hidden = true;
+          return;
+        }
+        subWrap.hidden = false;
+        sub.appendChild(document.createTextNode(parts[0]));
+        if (parts.length > 1) {
+          var sep = document.createElement('span');
+          sep.className = 'sep';
+          sep.textContent = '—';
+          sub.appendChild(sep);
+          sub.appendChild(document.createTextNode(parts[1]));
+        }
+      };
+    </script>
+  </body>
 </html>

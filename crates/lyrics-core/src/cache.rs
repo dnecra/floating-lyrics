@@ -378,14 +378,48 @@ impl LyricsCache {
             .lock()
             .entry(video_id.to_string())
             .or_default() += 1;
+        // When the player omits artist metadata (e.g. title-only SMTC reports),
+        // prefer the matched artist stored inside the lyrics payload so cache
+        // files and their sidecars are not named `unknown-<title>-<id>`.
+        let effective_artist = if artist.trim().is_empty() {
+            entry
+                .get("data")
+                .and_then(|d| d.get("artistName"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(artist)
+        } else {
+            artist
+        };
         let base = format!(
             "{}-{}",
-            sanitize_cache_component(artist),
+            sanitize_cache_component(effective_artist),
             sanitize_cache_component(title)
         );
+        let old_path = self.naming.path(video_id);
         let path = self.resolve_save_path(video_id, &base).await;
-        self.naming.record(video_id, path.clone());
         write_json_atomically(&path, &entry).await?;
+        self.naming.record(video_id, path.clone());
+        // If this entry moved from e.g. `unknown-<title>-<id>.json` to a real
+        // `<artist>-<title>-<id>.json`, migrate its sidecars and drop the old file.
+        if let Some(old) = old_path {
+            if old != path {
+                if let (Some(old_stem), Some(new_stem)) = (old.file_stem(), path.file_stem()) {
+                    for suffix in [ROMANIZATION_CACHE_SUFFIX, TRANSLATION_CACHE_SUFFIX] {
+                        let old_sidecar =
+                            self.dir.join(format!("{}{suffix}", old_stem.to_string_lossy()));
+                        let new_sidecar =
+                            self.dir.join(format!("{}{suffix}", new_stem.to_string_lossy()));
+                        if old_sidecar != new_sidecar && old_sidecar.exists() && !new_sidecar.exists()
+                        {
+                            let _ = tokio::fs::rename(&old_sidecar, &new_sidecar).await;
+                        }
+                    }
+                }
+                let _ = tokio::fs::remove_file(old).await;
+            }
+        }
         // Drop the old flat name once the readable file is safely written.
         let flat = self.dir.join(format!("{video_id}.json"));
         if flat != path {
@@ -860,6 +894,53 @@ mod tests {
         let cache = RomanizationCache::new(&dir, 10, Arc::new(CacheNaming::new()));
         let loaded = cache.get(id).await.unwrap();
         assert_eq!(loaded["data"]["syncedLyrics"], "[00:01.00] x");
+        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+
+    #[tokio::test]
+    async fn empty_artist_falls_back_to_data_artist_name_and_migrates_unknown_file() {
+        let dir = std::env::temp_dir().join(format!("lyrics-cache-test10-{}", now_ms()));
+        let naming = Arc::new(CacheNaming::new());
+        let cache = LyricsCache::new(&dir, 10, Arc::clone(&naming));
+        cache.init().await.unwrap();
+        let id = "b818e0ca3138f5c4";
+
+        // First saved without artist anywhere -> `unknown-tunnel_vision-b818e0.json`
+        let bare = Arc::new(lyrics_cache_entry(
+            id,
+            &serde_json::json!({"syncedLyrics": "[00:01.00] x"}),
+            "lrc.red",
+            None,
+        ));
+        cache.save(id, "", "Tunnel Vision", bare).await.unwrap();
+        let unknown_main = dir.join("unknown-tunnel_vision-b818e0.json");
+        assert!(unknown_main.exists());
+
+        let trans = TranslationCache::new(&dir, 10, Arc::clone(&naming));
+        trans
+            .set(id, &serde_json::json!({"translatedSyncedLyrics": []}), None)
+            .await;
+        let unknown_tr = dir.join("unknown-tunnel_vision-b818e0.translated.en.json");
+        assert!(unknown_tr.exists());
+
+        // Later saved with `artistName` inside `data` (still empty SMTC `artist`).
+        let enriched = Arc::new(lyrics_cache_entry(
+            id,
+            &serde_json::json!({
+                "syncedLyrics": "[00:01.00] x",
+                "artistName": "Magdalena Bay"
+            }),
+            "lrc.red",
+            None,
+        ));
+        cache.save(id, "", "Tunnel Vision", enriched).await.unwrap();
+
+        assert!(dir.join("magdalena_bay-tunnel_vision-b818e0.json").exists());
+        assert!(dir
+            .join("magdalena_bay-tunnel_vision-b818e0.translated.en.json")
+            .exists());
+        assert!(!unknown_main.exists());
+        assert!(!unknown_tr.exists());
         let _ = tokio::fs::remove_dir_all(dir).await;
     }
 }

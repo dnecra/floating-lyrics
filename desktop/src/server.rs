@@ -252,6 +252,7 @@ pub struct Status {
     pub phase: Phase,
     pub installed_version: Option<String>,
     pub latest_version: Option<String>,
+    pub download_percent: Option<u8>,
     pub message: Option<String>,
 }
 
@@ -259,6 +260,7 @@ static STATUS: Mutex<Status> = Mutex::new(Status {
     phase: Phase::Idle,
     installed_version: None,
     latest_version: None,
+    download_percent: None,
     message: None,
 });
 
@@ -303,9 +305,21 @@ fn set_phase(phase: Phase, latest: Option<String>) {
         if latest.is_some() {
             status.latest_version = latest;
         }
+        if phase != Phase::Downloading {
+            status.download_percent = None;
+        } else if status.download_percent.is_none() {
+            status.download_percent = Some(0);
+        }
         if phase == Phase::Idle {
             status.message = None;
         }
+    });
+}
+
+fn set_download_percent(percent: u8) {
+    set_status(|status| {
+        status.phase = Phase::Downloading;
+        status.download_percent = Some(percent.min(100));
     });
 }
 
@@ -606,6 +620,7 @@ fn install_release(p: &Paths, release: &ResolvedRelease) -> Result<(), String> {
         status.phase = Phase::Idle;
         status.installed_version = Some(release.tag.clone());
         status.latest_version = Some(release.tag.clone());
+        status.download_percent = None;
         status.message = None;
     });
     Ok(())
@@ -924,11 +939,22 @@ fn download_asset_inner(asset: &ReleaseAsset, part: &Path) -> Result<(), String>
         .call()
         .map_err(|e| format!("failed to download {}: {e}", asset.name))?;
 
+    let expected_size = if asset.size != 0 {
+        asset.size
+    } else {
+        response
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
     let mut reader = response.body_mut().as_reader();
     let mut file = File::create(part).map_err(|e| e.to_string())?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 64 * 1024];
     let mut total: u64 = 0;
+    let mut last_percent: Option<u8> = None;
     loop {
         let read = reader
             .read(&mut buffer)
@@ -942,6 +968,13 @@ fn download_asset_inner(asset: &ReleaseAsset, part: &Path) -> Result<(), String>
         hasher.update(&buffer[..read]);
         file.write_all(&buffer[..read]).map_err(|e| e.to_string())?;
         total += read as u64;
+        if expected_size > 0 {
+            let percent = ((total.saturating_mul(100)) / expected_size).min(100) as u8;
+            if last_percent != Some(percent) {
+                last_percent = Some(percent);
+                set_download_percent(percent);
+            }
+        }
     }
     file.flush().map_err(|e| e.to_string())?;
     drop(file);

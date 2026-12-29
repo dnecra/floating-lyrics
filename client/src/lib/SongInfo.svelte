@@ -150,9 +150,9 @@
 		<div class="loader-card">
 			<div class="loader-cover" aria-hidden="true"></div>
 			<div class="song-text">
-				<p class="title">{changeTitle}</p>
+				<p class="title"><span class="word">{changeTitle}</span></p>
 				{#if changeSub}
-					<p class="artist">{changeSub}</p>
+					<p class="artist"><span class="word">{changeSub}</span></p>
 				{/if}
 			</div>
 		</div>
@@ -355,18 +355,6 @@
 	.song-info[data-pos='right'] .loader-card {
 		flex-direction: row-reverse;
 		justify-content: flex-start;
-	}
-	/* the loader follows the lyrics' text background; padding keeps the
-	   spinner and text off the box edges */
-	:global(.window[data-bg='solid']) .loader-card {
-		padding: 0.35em 0.55em;
-		border-radius: 0.15em;
-		background: var(--text-bg);
-	}
-	:global(.window[data-bg='half']) .loader-card {
-		padding: 0.35em 0.55em;
-		border-radius: 0.15em;
-		background: color-mix(in srgb, var(--text-bg) 52%, transparent);
 	}
 	/* the lyric-change indicator: a minimal circular spinner */
 	.loader-cover {

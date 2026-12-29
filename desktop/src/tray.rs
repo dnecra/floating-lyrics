@@ -436,9 +436,12 @@ pub fn server_status_descriptor(status: &server::Status) -> (String, bool) {
         },
         Phase::ResolvingLatest => ("Checking for server updates...".to_string(), false),
         Phase::Downloading => (
-            latest
-                .map(|latest| format!("Downloading server {latest}..."))
-                .unwrap_or_else(|| "Downloading server...".to_string()),
+            match (latest, status.download_percent) {
+                (Some(latest), Some(percent)) => format!("Downloading server {latest}... {percent}%"),
+                (Some(latest), None) => format!("Downloading server {latest}..."),
+                (None, Some(percent)) => format!("Downloading server... {percent}%"),
+                (None, None) => "Downloading server...".to_string(),
+            },
             false,
         ),
         Phase::Installing => (

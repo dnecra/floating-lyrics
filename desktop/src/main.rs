@@ -277,6 +277,7 @@ fn main() {
                 tray::sync_page_toggles(window.app_handle());
             } else {
                 hover::reset_layout();
+                push_download_loader(webview.app_handle(), &server::status());
             }
         })
         .setup(|app| {
@@ -332,10 +333,11 @@ fn main() {
             tray::build(app)?;
             hover::start(window);
 
-            // Push server status changes directly into the tray (no 1s poller).
+            // Push server status changes directly into the tray and native download loader.
             let status_handle = app.handle().clone();
             server::set_status_hook(move |status| {
                 tray::update_server_status(&status_handle, status);
+                push_download_loader(&status_handle, status);
             });
 
             // Reload the page whenever a background update restarts the server.
@@ -753,6 +755,33 @@ pub(crate) fn set_candidate_pending(app: &AppHandle, pending: bool) {
             "window.__floatingLyricsCandidatePending && window.__floatingLyricsCandidatePending({pending});"
         ));
     }
+}
+
+/// Shows or updates the native download loader inside `desktop/html/index.html`
+/// only while the overlay is still waiting for the initial server page.
+fn push_download_loader(app: &AppHandle, status: &server::Status) {
+    if STATE.revealed_generation.load(Ordering::SeqCst) > 0 {
+        return;
+    }
+    let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
+        return;
+    };
+    let (show, percent) = match status.phase {
+        server::Phase::Downloading => (true, status.download_percent),
+        server::Phase::Installing => (true, Some(100)),
+        _ => (false, None),
+    };
+    if show {
+        window::reveal(&window);
+    }
+    let version = status.latest_version.as_deref().unwrap_or("");
+    let version_json = serde_json::to_string(version).unwrap_or_else(|_| "\"\"".to_string());
+    let percent_js = percent
+        .map(|p| p.to_string())
+        .unwrap_or_else(|| "null".to_string());
+    let _ = window.eval(format!(
+        "window.__floatingLyricsDownloadProgress && window.__floatingLyricsDownloadProgress({show}, {version_json}, {percent_js});"
+    ));
 }
 
 fn target_monitor(window: &WebviewWindow) -> Option<tauri::Monitor> {
