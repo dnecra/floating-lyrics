@@ -26,11 +26,8 @@ Configured at the top of [`src/server.rs`](src/server.rs):
 - `RELEASE_OWNER` / `RELEASE_REPO`: `dnecra/floating-lyrics`.
 - The latest release carries self-contained server binaries with the Svelte client embedded:
   - Windows: `floating-lyrics-server.exe`
-  - macOS: `floating-lyrics-server-macos-arm64` / `floating-lyrics-server-macos-x64`
-  - Linux: `floating-lyrics-server-linux-x64` / `floating-lyrics-server-linux-arm64`
 - Downloads are verified: size, the asset's `sha256` digest when GitHub provides
-  one, and a native executable header (PE on Windows, Mach-O on macOS, ELF on
-  Linux), plus `chmod +x` on Unix. A failed download never replaces the
+  one, and a PE executable header (`MZ`). A failed download never replaces the
   installed server.
 - The server binary lives in `<app data>/server-bin/`; install state (including cached
   release ETag) is in `<app data>/server-update.json`; the server's output is in
@@ -142,7 +139,7 @@ cargo tauri dev
 ```
 
 or build with `cargo tauri build`. Server logic has unit tests that need no
-Tauri/GUI: `cargo test` (Linux tests also spawn fake server processes).
+Tauri/GUI: `cargo test`.
 
 ### Hot reload while developing the overlay UI
 

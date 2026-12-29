@@ -129,11 +129,7 @@ fn source_description(spec: Option<&str>) -> String {
         Some(value) => value.to_string(),
         #[cfg(windows)]
         None => "in-process Windows SMTC".to_string(),
-        #[cfg(target_os = "linux")]
-        None => "in-process Linux MPRIS (D-Bus)".to_string(),
-        #[cfg(target_os = "macos")]
-        None => "in-process macOS Now Playing".to_string(),
-        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        #[cfg(not(windows))]
         None => "stub (no SMTC on this platform)".to_string(),
     }
 }
@@ -182,7 +178,7 @@ fn spawn_smtc_pump(state: Arc<AppState>, source_spec: Option<String>) {
                 }
                 // Replay/stub sources are finite; live OS sources restart with
                 // the Node bridge's 3s x 2^n backoff (cap 30s).
-                if explicit || cfg!(not(any(windows, target_os = "linux", target_os = "macos"))) {
+                if explicit || cfg!(not(windows)) {
                     return;
                 }
                 let delay = (3000u64.saturating_mul(2u64.saturating_pow(attempts.min(4)))).min(30_000);

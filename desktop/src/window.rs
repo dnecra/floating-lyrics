@@ -31,23 +31,7 @@ pub fn set_alpha(window: &WebviewWindow, alpha: u8) {
     }
 }
 
-#[cfg(target_os = "macos")]
-pub fn set_alpha(window: &WebviewWindow, alpha: u8) {
-    use objc2_app_kit::NSWindow;
-
-    let value = alpha as f64 / 255.0;
-    let win = window.clone();
-    let _ = window.run_on_main_thread(move || {
-        if let Ok(ns_window_ptr) = win.ns_window() {
-            unsafe {
-                let ns_window = &*(ns_window_ptr as *const NSWindow);
-                ns_window.setAlphaValue(value);
-            }
-        }
-    });
-}
-
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(not(target_os = "windows"))]
 pub fn set_alpha(window: &WebviewWindow, alpha: u8) {
     let opacity = (alpha as f64 / 255.0).clamp(0.0, 1.0);
     let _ = window.eval(format!(
@@ -129,19 +113,7 @@ pub fn prepare(window: &WebviewWindow) {
             }
         }
     }
-    #[cfg(target_os = "linux")]
-    {
-        // tao's cursor-ignore request unwraps the GTK window's `GdkWindow`,
-        // which does not exist until the widget is realized. The overlay is
-        // created hidden, so realize it now without mapping it; startup
-        // click-through requests queued before the event loop runs then find
-        // a valid GDK window.
-        use gtk::prelude::WidgetExt;
-        if let Ok(gtk_window) = window.gtk_window() {
-            gtk_window.realize();
-        }
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(not(target_os = "windows"))]
     {
         let _ = window;
     }
@@ -195,24 +167,5 @@ pub fn apply_visual_tweaks(window: &WebviewWindow) {
     }
 }
 
-#[cfg(target_os = "macos")]
-pub fn apply_visual_tweaks(window: &WebviewWindow) {
-    use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior};
-
-    let win = window.clone();
-    let _ = window.run_on_main_thread(move || {
-        if let Ok(ns_window_ptr) = win.ns_window() {
-            unsafe {
-                let ns_window = &*(ns_window_ptr as *const NSWindow);
-                let behavior = NSWindowCollectionBehavior::CanJoinAllSpaces
-                    | NSWindowCollectionBehavior::Stationary
-                    | NSWindowCollectionBehavior::IgnoresCycle;
-                ns_window.setCollectionBehavior(behavior);
-                ns_window.setHasShadow(false);
-            }
-        }
-    });
-}
-
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(not(target_os = "windows"))]
 pub fn apply_visual_tweaks(_window: &WebviewWindow) {}

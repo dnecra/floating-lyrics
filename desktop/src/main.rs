@@ -125,70 +125,7 @@ fn start_hold_guard(app: AppHandle) {
     });
 }
 
-#[cfg(target_os = "macos")]
-fn start_hold_guard(app: AppHandle) {
-    std::thread::spawn(move || {
-        let mut held = false;
-        loop {
-            std::thread::sleep(Duration::from_millis(16));
-            let down = hold_combo_down();
-            if down != held {
-                held = down;
-                STATE.hold_combo_down.store(held, Ordering::SeqCst);
-                set_hold_override(&app, interaction_override_active());
-            }
-        }
-    });
-}
-
-#[cfg(target_os = "linux")]
-fn start_hold_guard(app: AppHandle) {
-    std::thread::spawn(move || {
-        let Ok(xlib) = x11_dl::xlib::Xlib::open() else {
-            return;
-        };
-        let display = unsafe { (xlib.XOpenDisplay)(std::ptr::null()) };
-        if display.is_null() {
-            // Pure Wayland session without X11 display: fall back to tray latch.
-            return;
-        }
-        let alt_l = unsafe { (xlib.XKeysymToKeycode)(display, x11_dl::keysym::XK_Alt_L as u64) };
-        let alt_r = unsafe { (xlib.XKeysymToKeycode)(display, x11_dl::keysym::XK_Alt_R as u64) };
-        let shift_l =
-            unsafe { (xlib.XKeysymToKeycode)(display, x11_dl::keysym::XK_Shift_L as u64) };
-        let shift_r =
-            unsafe { (xlib.XKeysymToKeycode)(display, x11_dl::keysym::XK_Shift_R as u64) };
-        let key_f = unsafe { (xlib.XKeysymToKeycode)(display, x11_dl::keysym::XK_f as u64) };
-
-        let is_down = |keys: &[i8; 32], code: u8| -> bool {
-            if code == 0 {
-                return false;
-            }
-            let idx = (code / 8) as usize;
-            let bit = 1u8 << (code % 8);
-            (keys[idx] as u8 & bit) != 0
-        };
-
-        let mut held = false;
-        let mut keys = [0i8; 32];
-        loop {
-            std::thread::sleep(Duration::from_millis(16));
-            unsafe {
-                (xlib.XQueryKeymap)(display, keys.as_mut_ptr());
-            }
-            let down = (is_down(&keys, alt_l) || is_down(&keys, alt_r))
-                && (is_down(&keys, shift_l) || is_down(&keys, shift_r))
-                && is_down(&keys, key_f);
-            if down != held {
-                held = down;
-                STATE.hold_combo_down.store(held, Ordering::SeqCst);
-                set_hold_override(&app, interaction_override_active());
-            }
-        }
-    });
-}
-
-#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+#[cfg(not(target_os = "windows"))]
 fn start_hold_guard(_app: AppHandle) {}
 
 #[cfg(target_os = "windows")]
@@ -198,26 +135,6 @@ fn hold_combo_down() -> bool {
     };
     let down = |key: u16| unsafe { GetAsyncKeyState(key as i32) } < 0;
     down(VK_MENU) && down(VK_SHIFT) && down(VK_F)
-}
-
-#[cfg(target_os = "macos")]
-fn hold_combo_down() -> bool {
-    #[link(name = "CoreGraphics", kind = "framework")]
-    unsafe extern "C" {
-        fn CGEventSourceKeyState(state_id: i32, key: u16) -> bool;
-    }
-
-    const COMBINED_SESSION_STATE: i32 = 0;
-    const KC_OPTION_L: u16 = 58;
-    const KC_OPTION_R: u16 = 61;
-    const KC_SHIFT_L: u16 = 56;
-    const KC_SHIFT_R: u16 = 60;
-    const KC_F: u16 = 3;
-
-    let down = |code: u16| unsafe { CGEventSourceKeyState(COMBINED_SESSION_STATE, code) };
-    (down(KC_OPTION_L) || down(KC_OPTION_R))
-        && (down(KC_SHIFT_L) || down(KC_SHIFT_R))
-        && down(KC_F)
 }
 
 /// `Alt+Shift+F` held, or tray Lyric Control latched: disable (or restore)
@@ -281,9 +198,6 @@ fn main() {
             }
         })
         .setup(|app| {
-            #[cfg(target_os = "macos")]
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-
             reset_v1_settings_once(app.handle());
 
             let saved = settings::load(app.handle());
@@ -813,8 +727,7 @@ struct MonitorRect {
 ///   panels/docks/taskbars on *any* edge (top, bottom, left, right) are
 ///   respected automatically.
 /// - Falls back to the full monitor bounds if the OS reports an empty,
-///   degenerate, or off-monitor `work_area` (common with `_NET_WORKAREA` on
-///   multi-monitor Linux X11 or Wayland).
+///   degenerate, or off-monitor `work_area`.
 /// - On Windows, when `work_area` equals the entire monitor (no taskbar or
 ///   auto-hidden taskbar), trims 1 px off the height so DWM does not classify
 ///   the borderless topmost overlay as a fullscreen app (which would otherwise
@@ -1017,7 +930,7 @@ mod tests {
         // Bottom taskbar
         let bottom = MonitorRect { x: 0, y: 0, width: 1920, height: 1040 };
         assert_eq!(resolve_monitor_rect(full, bottom, true), bottom);
-        // Top menu bar + left dock (e.g. macOS or Linux)
+        // Top menu bar + left dock
         let top_left = MonitorRect { x: 70, y: 32, width: 1850, height: 1048 };
         assert_eq!(resolve_monitor_rect(full, top_left, false), top_left);
         // Right taskbar
@@ -1028,7 +941,7 @@ mod tests {
     #[test]
     fn monitor_rect_handles_no_taskbar_and_windows_fullscreen_promotion() {
         let full = MonitorRect { x: 1920, y: 0, width: 1920, height: 1080 };
-        // macOS / Linux with no dock/panel on this monitor: exact full monitor.
+        // Non-Windows with no dock/panel on this monitor: exact full monitor.
         assert_eq!(resolve_monitor_rect(full, full, false), full);
         // Windows with auto-hidden or absent taskbar: 1px shorter to avoid DWM fullscreen promotion.
         assert_eq!(

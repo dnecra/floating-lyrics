@@ -9,10 +9,6 @@ use serde_json::Value;
 
 #[cfg(windows)]
 pub mod windows;
-#[cfg(target_os = "linux")]
-pub mod linux;
-#[cfg(target_os = "macos")]
-pub mod macos;
 
 /// Payload printed by the C# bridge, in the same camelCase schema.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -186,15 +182,7 @@ pub fn create_source(smtc_source: Option<&str>) -> Box<dyn MediaSource> {
     {
         Box::new(windows::WindowsMediaSource::new())
     }
-    #[cfg(target_os = "linux")]
-    {
-        Box::new(linux::LinuxMediaSource::new())
-    }
-    #[cfg(target_os = "macos")]
-    {
-        Box::new(macos::MacosMediaSource::new())
-    }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    #[cfg(not(windows))]
     {
         Box::new(StubSource::default())
     }

@@ -16,3 +16,4 @@
 .env.*
 !.env.example
 client/src/src.zip
+/platforms

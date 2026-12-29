@@ -50,26 +50,12 @@ const API_BASE: &str = "https://api.github.com";
 /// Asset picked when the release has several matching files.
 #[cfg(target_os = "windows")]
 const PREFERRED_ASSET_NAME: &str = "floating-lyrics-server.exe";
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const PREFERRED_ASSET_NAME: &str = "floating-lyrics-server-macos-arm64";
-#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-const PREFERRED_ASSET_NAME: &str = "floating-lyrics-server-macos-x64";
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const PREFERRED_ASSET_NAME: &str = "floating-lyrics-server-linux-x64";
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-const PREFERRED_ASSET_NAME: &str = "floating-lyrics-server-linux-arm64";
-#[cfg(not(any(
-    target_os = "windows",
-    all(target_os = "macos", any(target_arch = "aarch64", target_arch = "x86_64")),
-    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
-)))]
+#[cfg(not(target_os = "windows"))]
 const PREFERRED_ASSET_NAME: &str = "floating-lyrics-server";
 
 #[cfg(target_os = "windows")]
 const RELEASE_ASSET_SUFFIX: &str = ".exe";
-#[cfg(target_os = "macos")]
-const FALLBACK_ASSET_NAMES: &[&str] = &["floating-lyrics-server-macos-universal"];
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(not(target_os = "windows"))]
 const FALLBACK_ASSET_NAMES: &[&str] = &[];
 
 /// Name of the executable on disk under `<app data>/server-bin/`.
@@ -885,19 +871,7 @@ fn is_valid_executable_header(header: &[u8]) -> bool {
     {
         header.starts_with(b"MZ")
     }
-    #[cfg(target_os = "linux")]
-    {
-        header.starts_with(b"\x7fELF")
-    }
-    #[cfg(target_os = "macos")]
-    {
-        // Mach-O 64-bit LE/BE and Universal/Fat binary magics.
-        header.starts_with(&[0xCF, 0xFA, 0xED, 0xFE])
-            || header.starts_with(&[0xFE, 0xED, 0xFA, 0xCF])
-            || header.starts_with(&[0xCA, 0xFE, 0xBA, 0xBE])
-            || header.starts_with(&[0xBE, 0xBA, 0xFE, 0xCA])
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    #[cfg(not(target_os = "windows"))]
     {
         !header.is_empty()
     }
@@ -908,15 +882,7 @@ fn invalid_executable_message(asset_name: &str) -> String {
     {
         format!("{asset_name} is not a Windows executable")
     }
-    #[cfg(target_os = "linux")]
-    {
-        format!("{asset_name} is not a Linux ELF executable")
-    }
-    #[cfg(target_os = "macos")]
-    {
-        format!("{asset_name} is not a macOS Mach-O executable")
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    #[cfg(not(target_os = "windows"))]
     {
         format!("{asset_name} is not a valid executable")
     }
@@ -1048,19 +1014,6 @@ fn spawn_server(p: &Paths) -> Result<(), String> {
         command.creation_flags(CREATE_NO_WINDOW);
     }
 
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::process::CommandExt;
-        // Mirror the Windows Job Object: ask the kernel to send SIGTERM to the
-        // managed server if the parent wrapper exits unexpectedly.
-        unsafe {
-            command.pre_exec(|| {
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                Ok(())
-            });
-        }
-    }
-
     let child = command
         .spawn()
         .map_err(|e| format!("failed to start the lyrics server: {e}"))?;
@@ -1159,37 +1112,7 @@ fn process_exe_path(pid: u32) -> Option<PathBuf> {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn process_exe_path(pid: u32) -> Option<PathBuf> {
-    fs::read_link(format!("/proc/{pid}/exe")).ok()
-}
-
-#[cfg(target_os = "macos")]
-fn process_exe_path(pid: u32) -> Option<PathBuf> {
-    unsafe extern "C" {
-        fn proc_pidpath(
-            pid: libc::c_int,
-            buffer: *mut libc::c_void,
-            buffersize: u32,
-        ) -> libc::c_int;
-    }
-
-    let mut buffer = [0u8; 4096];
-    let len = unsafe {
-        proc_pidpath(
-            pid as libc::c_int,
-            buffer.as_mut_ptr() as *mut libc::c_void,
-            buffer.len() as u32,
-        )
-    };
-    if len <= 0 {
-        return None;
-    }
-    let path = String::from_utf8_lossy(&buffer[..len as usize]);
-    Some(PathBuf::from(path.as_ref()))
-}
-
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+#[cfg(not(windows))]
 fn process_exe_path(_pid: u32) -> Option<PathBuf> {
     None
 }
@@ -1439,20 +1362,6 @@ mod tests {
         {
             data[0] = b'M';
             data[1] = b'Z';
-        }
-        #[cfg(target_os = "linux")]
-        {
-            data[0] = 0x7f;
-            data[1] = b'E';
-            data[2] = b'L';
-            data[3] = b'F';
-        }
-        #[cfg(target_os = "macos")]
-        {
-            data[0] = 0xCF;
-            data[1] = 0xFA;
-            data[2] = 0xED;
-            data[3] = 0xFE;
         }
         data
     }

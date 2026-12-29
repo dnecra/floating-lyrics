@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Cross-platform media source: Windows SMTC, Linux MPRIS, macOS Now Playing, replay and mock"
+description = "Windows SMTC media source, replay and mock"
 
 [dependencies]
 serde.workspace = true
@@ -20,10 +20,6 @@ windows = { version = "0.58", features = [
     "Media_Control",
     "Storage_Streams",
 ] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-url.workspace = true
-zbus = { version = "5", features = ["blocking-api"] }
 
 [dev-dependencies]
 tokio.workspace = true

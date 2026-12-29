@@ -2,11 +2,13 @@
 # Floating Lyrics
 
 [![Latest Release](https://img.shields.io/github/v/release/dnecra/floating-lyrics?style=flat-square)](https://github.com/dnecra/floating-lyrics/releases/latest)
-[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux-2ea44f?style=flat-square)](https://github.com/dnecra/floating-lyrics/releases/latest)
+[![Platforms](https://img.shields.io/badge/Platforms-Windows-2ea44f?style=flat-square)](https://github.com/dnecra/floating-lyrics/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/dnecra/floating-lyrics/ci.yml?label=CI&style=flat-square)](https://github.com/dnecra/floating-lyrics/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](Cargo.toml)
 
-A lightweight, **floating lyrics overlay** for **Windows, macOS, and Linux**.
+A lightweight, **floating lyrics overlay** for **Windows**.
+
+> Separated Linux and macOS platform code (server & desktop) is archived under [`platforms/`](platforms/) for independent builds against the shared [`client/`](client/).
 
 Play music in **Spotify, YouTube Music, Apple Music, or almost any media player** — Floating Lyrics automatically detects your song, fetches word-by-word synced lyrics, and floats them cleanly over your desktop without getting in your way.
 
@@ -20,18 +22,6 @@ You don't need to download the server separately — the desktop app automatical
 ### Windows
 1. Download the **`Floating Lyrics_*_x64-setup.exe`** installer.
 2. Run it and launch **Floating Lyrics** — it appears in your system tray and works with any Windows media player (Spotify, YouTube Music, Chrome, Apple Music, etc.).
-
-### Linux
-1. Download the **`.AppImage`** (universal) or **`.deb`** (Ubuntu/Debian) package.
-2. Launch **Floating Lyrics** — it works automatically with any MPRIS-compatible player.
-   - *Wayland note:* Click-through, global shortcuts, and hide-on-hover work best on **X11 / XWayland**. On pure Wayland, you can still control everything from the system tray (**Lyric Control**).
-
-### macOS (Apple Silicon & Intel) [UNTESTED]
-1. Download the **`.dmg`** installer and drag **Floating Lyrics** into **Applications**.
-2. Open it from Applications — it runs quietly in your menu bar (no Dock clutter).
-   - *First launch note:* Since the app is not notarized by Apple, macOS may warn about an unidentified developer. Go to **System Settings → Privacy & Security → Open Anyway** (or run `xattr -cr "/Applications/Floating Lyrics.app"`).
-3. **Supported players:** Works out of the box with **Spotify**, **Apple Music**, and **Swinsian**.  
-   - Want lyrics for **browsers** (YouTube Music in Chrome/Safari/Arc/Firefox), **Tidal**, **Cider**, or **every macOS player**? Install [`media-control`](https://github.com/ungive/media-control) once via Homebrew (`brew install media-control`) — Floating Lyrics will automatically use it.
 
 ---
 
@@ -55,7 +45,7 @@ Everything is accessible from the **system tray / menu bar icon**:
 | Action | How |
 |---|---|
 | **Toggle click-through** | `Ctrl + Alt + L` or tray → **Click-through** |
-| **Quickly interact with lyrics** | Hold `Alt + Shift + F` *(Windows, macOS, Linux X11)* or toggle tray → **Lyric Control** |
+| **Quickly interact with lyrics** | Hold `Alt + Shift + F` or toggle tray → **Lyric Control** |
 | **Switch lyric match** | Tray → **Change lyrics** |
 | **Move to another screen** | Tray → **Monitor 1 / 2 / ...** |
 | **Visuals & playback** | Tray → **Fancy Animations**, **Blur Effect**, **Pause Lyrics**, **Disable hide on hover**, **Always On Top** |
@@ -67,11 +57,9 @@ Everything is accessible from the **system tray / menu bar icon**:
 
 Prefer to view lyrics in a browser tab or on a second device without installing the desktop overlay?
 
-1. Download the standalone server binary for your OS from the **[Latest Release](https://github.com/dnecra/floating-lyrics/releases/latest)**:
+1. Download the standalone server binary from the **[Latest Release](https://github.com/dnecra/floating-lyrics/releases/latest)**:
    - Windows: `floating-lyrics-server.exe`
-   - macOS: `floating-lyrics-server-macos-arm64` (Apple Silicon) or `floating-lyrics-server-macos-x64` (Intel)
-   - Linux: `floating-lyrics-server-linux-x64`
-2. Run it (`chmod +x` first on macOS/Linux).
+2. Run it.
 3. Open **[http://localhost:1312/lyrics/](http://localhost:1312/lyrics/)** in any browser.
 
 ---
@@ -86,7 +74,7 @@ Prefer to view lyrics in a browser tab or on a second device without installing 
 ```text
 Media Player (Spotify, Browser, Apple Music, VLC, etc.)
    │
-   ▼  Windows SMTC  │  Linux MPRIS (D-Bus)  │  macOS Now Playing (media-control / JXA)
+   ▼  Windows SMTC
 floating-lyrics-server (Rust + axum, port 1312)
    ├── lyrics-smtc         ──► Cross-platform media session detection & artwork
    ├── lyrics-core         ──► lrc.red / LRCLIB fetch, matching, caching & pipeline
@@ -101,7 +89,8 @@ Floating Lyrics Desktop (Tauri 2 overlay) or any Web Browser
 ### Repository Layout
 
 - `crates/lyric-server` — Single-binary Rust HTTP/WebSocket server (embeds `client/` at build time)
-- `crates/lyrics-smtc` — Cross-platform media sources (`windows.rs`, `linux.rs`, `macos.rs`, plus `replay`/`mock`/`stub`)
+- `crates/lyrics-smtc` — Windows SMTC media source (`windows.rs`, plus `replay`/`mock`/`stub`)
+- `platforms/` — Separated Linux and macOS server & desktop code for independent builds against `client/`
 - `crates/lyrics-core` — LRC parsing, track matching, providers, caches, and pipeline
 - `crates/lyrics-romanization` — Language detection (`lingua`) and Japanese/Chinese/Korean romanization
 - `crates/lyrics-api` — Shared axum routes and image proxy
@@ -110,7 +99,7 @@ Floating Lyrics Desktop (Tauri 2 overlay) or any Web Browser
 
 ### Building from Source
 
-Prerequisites: **Rust 1.85+**, **Node.js 22+**, and on Linux `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev`.
+Prerequisites: **Rust 1.85+** and **Node.js 22+**.
 
 ```bash
 # Run the server (compiles and embeds the Svelte client automatically)
