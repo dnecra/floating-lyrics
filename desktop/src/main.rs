@@ -227,8 +227,9 @@ fn set_hold_override(app: &AppHandle, held: bool) {
     let click_through = !held && click_through_enabled();
     apply_click_through(app, click_through);
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let latched = lyric_control_latched();
         let _ = window.eval(format!(
-            "window.__floatingLyricsHold && window.__floatingLyricsHold({held});"
+            "window.__floatingLyricsHold && window.__floatingLyricsHold({held}, {latched});"
         ));
     }
 }
@@ -347,7 +348,9 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            hover::update_layout_container_bounds
+            hover::update_layout_container_bounds,
+            tray::set_lyrics_window_hidden,
+            tray::close_lyric_control
         ])
         .build(tauri::generate_context!())
         .expect("error while building the application");

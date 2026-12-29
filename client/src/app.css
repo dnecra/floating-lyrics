@@ -99,12 +99,9 @@ body.lyrics-window-hidden {
 /* the lyric column, and the width guide laid exactly over it. Each song's column sits in a
    .deck; during a song change two decks overlap in the same cell. */
 .window > .deck { grid-area: 1 / 1; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-height: 0; }
-/* paused: the lyrics leave at once (quick fade, no grace period) and ease back on resume */
 .window > .deck { transition: opacity 0.35s ease, visibility 0s; }
-.window > .deck.paused { opacity: 0; visibility: hidden; transition: opacity 0.18s ease-out, visibility 0s 0.18s; }
 @media (prefers-reduced-motion: reduce) {
-	.window > .deck,
-	.window > .deck.paused { transition: none; }
+	.window > .deck { transition: none; }
 }
 .deck > .lyric-container,
 .window > .width-guide {

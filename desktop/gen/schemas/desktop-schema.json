@@ -345,10 +345,34 @@
       "description": "Permission identifier",
       "oneOf": [
         {
+          "description": "Enables the close_lyric_control command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-close-lyric-control",
+          "markdownDescription": "Enables the close_lyric_control command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_lyrics_window_hidden command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-lyrics-window-hidden",
+          "markdownDescription": "Enables the set_lyrics_window_hidden command without any pre-configured scope."
+        },
+        {
           "description": "Enables the update_layout_container_bounds command without any pre-configured scope.",
           "type": "string",
           "const": "allow-update-layout-container-bounds",
           "markdownDescription": "Enables the update_layout_container_bounds command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the close_lyric_control command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-close-lyric-control",
+          "markdownDescription": "Denies the close_lyric_control command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_lyrics_window_hidden command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-lyrics-window-hidden",
+          "markdownDescription": "Denies the set_lyrics_window_hidden command without any pre-configured scope."
         },
         {
           "description": "Denies the update_layout_container_bounds command without any pre-configured scope.",

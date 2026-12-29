@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-lyrics-window-hidden"
+description = "Enables the set_lyrics_window_hidden command without any pre-configured scope."
+commands.allow = ["set_lyrics_window_hidden"]
+
+[[permission]]
+identifier = "deny-set-lyrics-window-hidden"
+description = "Denies the set_lyrics_window_hidden command without any pre-configured scope."
+commands.deny = ["set_lyrics_window_hidden"]

@@ -14,5 +14,10 @@
       "http://192.168.99.42:1312/*"
     ]
   },
-  "permissions": ["core:default", "allow-update-layout-container-bounds"]
+  "permissions": [
+    "core:default",
+    "allow-update-layout-container-bounds",
+    "allow-set-lyrics-window-hidden",
+    "allow-close-lyric-control"
+  ]
 }

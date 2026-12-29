@@ -24,7 +24,37 @@
 	// event can leave the controls stuck open or shut.
 	let holdFromWrapper = $state(false);
 	let holdFromKeys = $state(false);
+	// True only while the tray menu's Lyric Control latch is on (not while
+	// Alt+Shift+F is merely held): shows the top-right close button.
+	let lyricControlLatched = $state(false);
 	const holdControls = $derived(holdFromWrapper || holdFromKeys);
+
+	type TauriInvoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
+	const tauriInvoke = (command: string, args?: Record<string, unknown>) => {
+		const w = window as Window & {
+			__TAURI_INTERNALS__?: { invoke?: TauriInvoke };
+			__TAURI__?: { core?: { invoke?: TauriInvoke } };
+		};
+		const invoke = w.__TAURI_INTERNALS__?.invoke ?? w.__TAURI__?.core?.invoke;
+		if (!invoke) return Promise.resolve();
+		try {
+			return invoke(command, args).catch(() => {});
+		} catch {
+			return Promise.resolve();
+		}
+	};
+
+	const closeLyricControl = () => {
+		lyricControlLatched = false;
+		holdFromWrapper = false;
+		void tauriInvoke('close_lyric_control');
+	};
+
+	// Single pause path for the tray toggle and playback pauses: hiding the body
+	// fades the complete page with the shared `lyrics-window-hidden` transition.
+	const hideLyrics = () => document.body.classList.add('lyrics-window-hidden');
+	const showLyrics = () => document.body.classList.remove('lyrics-window-hidden');
+	const toggleLyrics = () => document.body.classList.toggle('lyrics-window-hidden');
 
 	onMount(() => {
 		embedded = isTauriWebview();
@@ -32,15 +62,12 @@
 
 		// Console controls hide the complete page body without unmounting Svelte.
 		const body = document.body;
-		const hideLyrics = () => body.classList.add('lyrics-window-hidden');
-		const showLyrics = () => body.classList.remove('lyrics-window-hidden');
-		const toggleLyrics = () => body.classList.toggle('lyrics-window-hidden');
 		const consoleWindow = window as Window & {
 			hideLyrics?: () => void;
 			showLyrics?: () => void;
 			toggleLyrics?: () => void;
 			nextLyricsCandidate?: () => Promise<void>;
-			__floatingLyricsHold?: (held: boolean) => void;
+			__floatingLyricsHold?: (held: boolean, latched?: boolean) => void;
 			__floatingLyricsCandidatePending?: (pending: boolean) => void;
 		};
 		consoleWindow.hideLyrics = hideLyrics;
@@ -52,12 +79,27 @@
 		// switch here so the song-info loader shows, like for a page-side one.
 		consoleWindow.__floatingLyricsCandidatePending = (pending) =>
 			server.markCandidatePending(pending);
-		consoleWindow.__floatingLyricsHold = (held) => {
+		consoleWindow.__floatingLyricsHold = (held, latched = false) => {
 			holdFromWrapper = held;
+			lyricControlLatched = held && latched;
 			// The wrapper polls the real key state, so its release is
 			// authoritative: drop the page's own hold with it.
 			if (!held) holdFromKeys = false;
 		};
+
+		// The page owns pause visibility (tray toggle, console helpers, and
+		// playback pause/resume all change the body class). Push every change
+		// so the tray checkbox never stays stale.
+		let reportedHidden: boolean | null = null;
+		const reportPauseState = () => {
+			const hidden = body.classList.contains('lyrics-window-hidden');
+			if (hidden === reportedHidden) return;
+			reportedHidden = hidden;
+			void tauriInvoke('set_lyrics_window_hidden', { hidden });
+		};
+		const pauseObserver = new MutationObserver(reportPauseState);
+		pauseObserver.observe(body, { attributes: true, attributeFilter: ['class'] });
+		reportPauseState();
 
 		// DevTools visual controls. These are runtime-only and do not touch saved settings.
 		const root = document.documentElement;
@@ -141,6 +183,7 @@
 			onStep: (steps) => settings.stepFont(-steps)
 		});
 		return () => {
+			pauseObserver.disconnect();
 			document.documentElement.classList.remove('embedded');
 			body.classList.remove('lyrics-window-hidden');
 			if (consoleWindow.hideLyrics === hideLyrics) delete consoleWindow.hideLyrics;
@@ -151,6 +194,7 @@
 			delete consoleWindow.__floatingLyricsHold;
 			holdFromWrapper = false;
 			holdFromKeys = false;
+			lyricControlLatched = false;
 			document.removeEventListener('keydown', onKeyDown, true);
 			document.removeEventListener('keyup', onKeyUp, true);
 			document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -168,49 +212,23 @@
 	const active = $derived(Math.min(server.active, lines.length - 1));
 	const playing = $derived(!server.paused);
 
-	// Playback-driven visibility: the server reports paused, stopped and lost
-	// media sessions alike as isPaused, so the whole body fades out with
-	// playback and comes back when it resumes. Hiding waits a beat: a track
-	// change can report a pause in between two songs, and fading the window
-	// out and back in for that reads as a blink. Gated on the socket being
-	// open, so an unreachable server leaves the page visible instead of hiding it.
-	// The console/tray toggle still works in between; this only runs when the
-	// playback state itself changes.
+	// Playback-driven visibility uses the same body toggle and fade as the tray's
+	// Pause Lyrics item: the server reports paused, stopped and lost media sessions
+	// alike as isPaused, so the page hides and returns with playback.
 	//
-	// The body starts hidden (app.html), so a page that loads while nothing plays never flashes.
-	// It is only shown or hidden once the server has actually reported the state; until then, and
-	// while a dropped socket reconnects, it stays as it is. An unreachable server shows the page
-	// (see the timeout in onMount).
+	// Gated on the socket being open, so an unreachable server leaves the page
+	// visible instead of hiding it. The body starts hidden (app.html), so a page
+	// that loads while nothing plays never flashes. It is only shown or hidden
+	// once the server has actually reported the state; until then, and while a
+	// dropped socket reconnects, it stays as it is.
 	$effect(() => {
-		const body = document.body;
 		if (server.status === 'open' && server.playbackKnown) {
-			if (!server.paused) {
-				body.classList.remove('lyrics-window-hidden');
-				return;
-			}
-			// A track change reports a pause for a moment, before or after the new song's own
-			// message (and again while it buffers). Fading the whole window out and slowly back in
-			// for that reads as a blink, so a pause only hides the window once it has lasted a beat
-			// and no song change happened in the last moments. A resume cancels it.
-			let timer: ReturnType<typeof setTimeout>;
-			const hideSoon = (delay: number) => {
-				timer = setTimeout(() => {
-					const hold = TRACK_CHANGE_HOLD_MS - (performance.now() - server.lastSongChangeAt);
-					if (server.lastSongChangeAt > 0 && hold > 0) return hideSoon(hold);
-					server.log('window hidden: paused');
-					body.classList.add('lyrics-window-hidden');
-				}, delay);
-			};
-			hideSoon(PAUSE_GRACE_MS);
-			return () => clearTimeout(timer);
+			if (server.paused) hideLyrics();
+			else showLyrics();
 		} else if (server.status === 'closed') {
-			body.classList.remove('lyrics-window-hidden');
+			showLyrics();
 		}
 	});
-	// The lyrics alone hide the moment playback pauses; the rest of the window still waits for the
-	// grace period above. A track change can report a short pause, but there the old lyrics are
-	// leaving anyway, so only the lyrics dipping early cannot make the whole window blink.
-	const lyricsPaused = $derived(server.status === 'open' && server.playbackKnown && server.paused);
 	const DECK_OUT_MS = 380; // a replaced song's lyrics fade out over this long
 	const showRoma = $derived(
 		settings.romanizationMode === 'both' || settings.romanizationMode === 'romanized'
@@ -224,10 +242,6 @@
 	// The controls and the song info share one slot at the bottom: while the
 	// controls are up, the song info steps aside.
 	let controlsOpen = $state(false);
-	// Skipping a song reports a short pause before the new song is confirmed (the server holds it
-	// for 600 ms or more), so this has to be longer than that gap or the window blinks.
-	const PAUSE_GRACE_MS = 1500;
-	const TRACK_CHANGE_HOLD_MS = 1000; // ...and a song change this recent counts as the changeover, not a pause
 	// true once the card holds the current song: the lyrics wait for that
 	const songInfoReady = $derived(server.presented.songId === server.songId);
 
@@ -280,7 +294,6 @@
 	{#each [server.songId] as id (id)}
 		<div
 			class="deck"
-			class:paused={lyricsPaused}
 			out:fade={{ duration: prefersReducedMotion.current ? 0 : DECK_OUT_MS }}
 		>
 			<LyricDeck
@@ -309,6 +322,8 @@
 		<LyricControl
 			bind:visible={controlsOpen}
 			forceVisible={holdControls}
+			showClose={lyricControlLatched}
+			{closeLyricControl}
 			{hasSubs}
 			{hasWords}
 			onFontStep={(steps) => settings.stepFont(steps)}

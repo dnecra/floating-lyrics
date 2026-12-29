@@ -17,6 +17,9 @@
 		visible?: boolean;
 		/** Keeps the bar open regardless of hover (the Alt+Shift+F hold). */
 		forceVisible?: boolean;
+		/** Shows the top-right close button while Lyric Control is latched from the tray. */
+		showClose?: boolean;
+		closeLyricControl?: () => void;
 		hasSubs?: boolean;
 		hasWords?: boolean;
 		karaoke?: boolean;
@@ -36,6 +39,8 @@
 		width = $bindable(WIDTH_DEFAULT),
 		visible = $bindable(false),
 		forceVisible = false,
+		showClose = false,
+		closeLyricControl = () => {},
 		hasSubs = false,
 		hasWords = false,
 		karaoke = $bindable(true),
@@ -420,6 +425,20 @@
 
 </div>
 
+{#if showClose}
+	<button
+		class="lyric-control-close"
+		type="button"
+		aria-label="Close lyric control"
+		title="Close lyric control"
+		onclick={closeLyricControl}
+	>
+		<svg viewBox="0 0 16 16" aria-hidden="true">
+			<path d="M3.5 3.5 12.5 12.5M12.5 3.5 3.5 12.5" />
+		</svg>
+	</button>
+{/if}
+
 <!-- lies over the lyric column; its edges are the drag handles -->
 <div class="width-guide" data-visible={open} style:width={`${width}%`} role="group" aria-label="Lyrics width">
 	<div
@@ -493,9 +512,9 @@
 		height: calc(var(--dock-h) * 1.1);
 		padding: 0;
 		border-radius: 50%;
-		border: 1px solid rgba(255, 255, 255, 0.16);
-		background: rgba(28, 28, 28, 0.88);
-		color: rgba(255, 255, 255, 0.78);
+		border: 1px solid rgba(255, 255, 255, 0.18);
+		background: rgba(17, 17, 17, 0.97);
+		color: rgba(255, 255, 255, 0.82);
 		cursor: pointer;
 		font: inherit;
 		-webkit-tap-highlight-color: transparent;
@@ -509,7 +528,7 @@
 		opacity: 0.35;
 	}
 	.ctl-item:hover:not(:disabled) {
-		background: rgba(58, 58, 58, 0.95);
+		background: rgba(52, 52, 52, 0.99);
 		border-color: rgba(255, 255, 255, 0.3);
 		color: #fff;
 		transform: translateY(-1px);
@@ -569,9 +588,9 @@
 		transform: translateX(-50%) translateY(4px);
 		padding: 3px 7px;
 		border-radius: 6px;
-		background: rgba(18, 18, 18, 0.92);
-		border: 1px solid rgba(255, 255, 255, 0.1);
-		color: rgba(255, 255, 255, 0.92);
+		background: rgba(12, 12, 12, 0.98);
+		border: 1px solid rgba(255, 255, 255, 0.12);
+		color: rgba(255, 255, 255, 0.94);
 		font-size: 10px;
 		font-weight: 600;
 		white-space: nowrap;
@@ -585,6 +604,53 @@
 	.ctl-item:focus-visible .label {
 		opacity: 1;
 		transform: translateX(-50%) translateY(0);
+	}
+
+	/* top-right close button shown while Lyric Control is latched from the tray */
+	.lyric-control-close {
+		position: fixed;
+		top: 16px;
+		right: 16px;
+		z-index: 30;
+		display: grid;
+		place-items: center;
+		width: calc(var(--dock-h) * 1.1);
+		height: calc(var(--dock-h) * 1.1);
+		padding: 0;
+		border-radius: 50%;
+		border: 1px solid rgba(255, 255, 255, 0.2);
+		background: rgba(17, 17, 17, 0.97);
+		color: rgba(255, 255, 255, 0.86);
+		cursor: pointer;
+		-webkit-tap-highlight-color: transparent;
+		transition:
+			background 0.18s,
+			border-color 0.18s,
+			color 0.18s,
+			transform 0.18s;
+	}
+	.lyric-control-close:hover {
+		background: rgba(52, 52, 52, 0.99);
+		border-color: rgba(255, 255, 255, 0.35);
+		color: #fff;
+		transform: translateY(-1px);
+	}
+	.lyric-control-close:active {
+		transform: scale(0.94);
+	}
+	.lyric-control-close:focus-visible {
+		outline: 2px solid rgba(255, 255, 255, 0.7);
+		outline-offset: 2px;
+	}
+	.lyric-control-close svg {
+		display: block;
+		width: clamp(14px, 0.95vw, 17px);
+		height: clamp(14px, 0.95vw, 17px);
+		fill: none;
+		stroke: currentColor;
+		stroke-width: 1.8;
+		stroke-linecap: round;
+		pointer-events: none;
 	}
 
 	/* width guide: a dashed line on each outer edge, dragged sideways */

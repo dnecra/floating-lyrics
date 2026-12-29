@@ -354,6 +354,22 @@ pub fn sync_page_toggles(app: &AppHandle) {
     });
 }
 
+/// Mirrors the page's `lyrics-window-hidden` state into the Pause Lyrics item.
+/// The page owns this state (playback can pause/resume it at any time), so it
+/// pushes changes instead of relying on a click-time eval or load snapshot.
+#[tauri::command]
+pub fn set_lyrics_window_hidden(app: AppHandle, hidden: bool) {
+    if let Some(handles) = app.try_state::<TrayHandles>() {
+        let _ = handles.pause.set_checked(hidden);
+    }
+}
+
+/// Closes tray-latched Lyric Control from the page's top-right close button.
+#[tauri::command]
+pub fn close_lyric_control(app: AppHandle) {
+    crate::set_lyric_control_latched(&app, false);
+}
+
 /// Mirrors `message` in the tray tooltip.
 pub fn set_tooltip(app: &AppHandle, message: &str) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {

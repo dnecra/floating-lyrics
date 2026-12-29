@@ -5,11 +5,16 @@ fn main() {
     unsafe {
         std::env::remove_var("STATIC_VCRUNTIME");
     }
-    // Generate `allow-update-layout-container-bounds` / `deny-...` so the lyrics
-    // page (a remote origin) may report the lyric container's rect. Remote IPC
-    // for app commands is only allowed through an explicit permission.
+    // Generate `allow-*` / `deny-*` permissions so the lyrics page (a remote
+    // origin) may report the lyric container's rect and pause state, and close
+    // tray-latched Lyric Control. Remote IPC for app commands is only allowed
+    // through an explicit permission.
     let attributes = tauri_build::Attributes::new().app_manifest(
-        tauri_build::AppManifest::new().commands(&["update_layout_container_bounds"]),
+        tauri_build::AppManifest::new().commands(&[
+            "update_layout_container_bounds",
+            "set_lyrics_window_hidden",
+            "close_lyric_control",
+        ]),
     );
     tauri_build::try_build(attributes).expect("failed to run tauri-build");
 }
