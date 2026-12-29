@@ -40,15 +40,19 @@ impl LrclibClient {
     }
 
     fn build_url(&self, title: &str, artist: &str, album: &str) -> String {
-        let mut query = format!(
-            "artist_name={}&track_name={}",
-            form_encode(artist),
-            form_encode(title)
-        );
-        if !album.is_empty() {
-            query.push_str(&format!("&album_name={}", form_encode(album)));
+        let mut parts = Vec::new();
+        if !artist.trim().is_empty() {
+            parts.push(format!("artist_name={}", form_encode(artist)));
         }
-        format!("{}/api/search?{query}", self.base_url.trim_end_matches('/'))
+        parts.push(format!("track_name={}", form_encode(title)));
+        if !album.is_empty() {
+            parts.push(format!("album_name={}", form_encode(album)));
+        }
+        format!(
+            "{}/api/search?{}",
+            self.base_url.trim_end_matches('/'),
+            parts.join("&")
+        )
     }
 
     fn endpoint(&self, path: &str) -> String {

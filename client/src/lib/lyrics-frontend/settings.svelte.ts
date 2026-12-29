@@ -11,7 +11,7 @@ import {
 	type FontBounds
 } from './lyric-limits';
 import { readStoredJson, writeStoredJson } from './storage';
-import type { LyricMode, LyricAnimation, BackgroundPreset, ColorTheme, FontWeightPreset, Place, RomanizationMode, LyricFont } from './types';
+import type { LyricMode, LyricAnimation, BackgroundPreset, ColorTheme, FontWeightPreset, Place, VerticalPlace, RomanizationMode, LyricFont } from './types';
 
 /**
  * Scroller settings, persisted under their own key. The full player and the
@@ -37,9 +37,10 @@ export const ROMANIZATION_MODES: RomanizationMode[] = ['both', 'romanized', 'tra
 export const LYRIC_FONTS: LyricFont[] = ['inter-tight', 'geist-mono'];
 export const FONT_FAMILY_NAMES: Record<LyricFont, string> = { 'inter-tight': 'Inter Tight', 'geist-mono': 'Geist Mono' };
 export const FONT_WEIGHT_PRESETS: FontWeightPreset[] = ['thin', 'regular', 'bold'];
-export const BACKGROUND_PRESETS: BackgroundPreset[] = ['none', 'solid'];
+export const BACKGROUND_PRESETS: BackgroundPreset[] = ['none', 'half', 'solid'];
 export const COLOR_THEMES: ColorTheme[] = ['white', 'rose', 'amber', 'mint', 'sky', 'violet', 'dynamic'];
-export const LYRIC_ANIMATIONS: LyricAnimation[] = ['bounce', 'none'];
+export const LYRIC_ANIMATIONS: LyricAnimation[] = ['bounce', 'float', 'wave', 'elastic', 'none'];
+export const VERTICAL_PLACES: VerticalPlace[] = ['bottom', 'top'];
 
 type SavedSettings = {
 	version?: number;
@@ -48,6 +49,7 @@ type SavedSettings = {
 	fontFamily?: LyricFont;
 	backgroundPreset?: BackgroundPreset;
 	position?: Place;
+	verticalPosition?: VerticalPlace;
 	colorTheme?: ColorTheme;
 	width?: number;
 	/** The size the user chose, in px. What is drawn may be different (see `effectiveFontSize`). */
@@ -71,6 +73,7 @@ class ScrollerSettings {
 	backgroundPreset = $state<BackgroundPreset>('solid');
 	colorTheme = $state<ColorTheme>('dynamic');
 	position = $state<Place>('left');
+	verticalPosition = $state<VerticalPlace>('bottom');
 	/** Lyric container width, % of the stage. */
 	#width = $state(WIDTH_DEFAULT);
 	get width(): number {
@@ -144,6 +147,9 @@ class ScrollerSettings {
 		if (saved.position === 'left' || saved.position === 'middle' || saved.position === 'right') {
 			this.position = saved.position;
 		}
+		if (saved.verticalPosition === 'bottom' || saved.verticalPosition === 'top') {
+			this.verticalPosition = saved.verticalPosition;
+		}
 		if (typeof saved.karaoke === 'boolean') this.karaoke = saved.karaoke;
 		if (saved.lyricMode === 'scroll' || saved.lyricMode === 'single') this.lyricMode = saved.lyricMode;
 		if (LYRIC_ANIMATIONS.includes(saved.lyricAnimation as LyricAnimation)) {
@@ -164,6 +170,7 @@ class ScrollerSettings {
 			fontFamily: this.fontFamily,
 			backgroundPreset: this.backgroundPreset,
 			position: this.position,
+			verticalPosition: this.verticalPosition,
 			colorTheme: this.colorTheme,
 			width: this.width,
 			fontSize: this.fontSize,

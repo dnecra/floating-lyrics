@@ -5,13 +5,36 @@
 	import { fly } from 'svelte/transition';
 	import { asset } from '$app/paths';
 	import { server } from './connection.svelte.ts';
-	import type { Place } from '#lyrics/types';
+	import type { Place, VerticalPlace } from '#lyrics/types';
+
+	type IntroCard = { title: string; artist: string; album: string };
 
 	/** `away`: the lyric controls are taking this spot, so step aside. */
-	let { place, away = false }: { place: Place; away?: boolean } = $props();
+	let {
+		place,
+		vpos = 'bottom',
+		away = false,
+		intro = null
+	}: { place: Place; vpos?: VerticalPlace; away?: boolean; intro?: IntroCard | null } = $props();
+
+	const activeCards = $derived.by(() => {
+		if (intro) {
+			return [
+				{
+					card: -1,
+					title: intro.title,
+					artist: intro.artist,
+					album: intro.album,
+					cover: '',
+					coverOk: false
+				}
+			];
+		}
+		return server.presented.title ? [server.presented] : [];
+	});
 
 	// The card is a plain view of `server.presented`, which the connection publishes only once a
-	// song has settled. A new `card` number slides the old card down, then the new one up.
+	// song has settled. A new `card` number slides the old card out, then the new one in.
 	// Svelte runs both transitions, so there is no animation state to manage here.
 	const OUT_MS = 380;
 	const IN_MS = 520;
@@ -21,8 +44,8 @@
 			? { out: { duration: 0 }, in: { duration: 0 } }
 			: {
 					// the old card picks up speed as it leaves, the new one slows down as it lands
-					out: { y: SLIDE_PX, duration: OUT_MS, easing: cubicIn },
-					in: { y: SLIDE_PX, duration: IN_MS, delay: OUT_MS, easing: cubicOut }
+					out: { y: vpos === 'top' ? -SLIDE_PX : SLIDE_PX, duration: OUT_MS, easing: cubicIn },
+					in: { y: vpos === 'top' ? -SLIDE_PX : SLIDE_PX, duration: IN_MS, delay: OUT_MS, easing: cubicOut }
 				}
 	);
 	let failedCover = $state(''); // a cover the <img> itself could not show
@@ -87,12 +110,12 @@
 	}
 </script>
 
-<div class="song-info" data-hover-area="song-info" data-pos={place} data-away={away} data-changing={changeOn} aria-hidden={away && !changeOn}>
+<div class="song-info" data-hover-area="song-info" data-pos={place} data-vpos={vpos} data-away={away} data-changing={changeOn} aria-hidden={away && !changeOn}>
 	<div class="cards">
 		<!-- an each, not a key block: the leaving card keeps its own song while it slides out -->
-		{#each server.presented.title ? [server.presented] : [] as shown (shown.card)}
+		{#each activeCards as shown (shown.card)}
 			<div class="card" in:fly={slide.in} out:fly={slide.out}>
-				<div class="album-cover">
+				<div class="album-cover" class:intro-cover={shown.card === -1}>
 					{#if shown.coverOk && shown.cover !== failedCover}
 						<img
 							src={shown.cover}
@@ -105,6 +128,7 @@
 					{:else}
 						<span
 							class="cover-placeholder"
+							class:full={shown.card === -1}
 							style:background-image={`url(${asset('icon.png')})`}
 							aria-hidden="true"
 						></span>
@@ -182,6 +206,10 @@
 		pointer-events: none;
 		transition: opacity 0.16s ease, transform 0.16s ease, visibility 0s 0.16s;
 	}
+	.song-info[data-vpos='top'][data-away='true'] .cards,
+	.song-info[data-vpos='top'][data-changing='true'] .cards {
+		transform: translateY(8px);
+	}
 	@media (prefers-reduced-motion: reduce) {
 		.song-info,
 		.song-info[data-away='true'] .cards {
@@ -214,6 +242,9 @@
 		border-radius: clamp(3px, 0.156vw, 4px);
 		background: var(--text-bg);
 	}
+	.album-cover.intro-cover {
+		background: transparent;
+	}
 	img {
 		position: absolute;
 		inset: 0;
@@ -229,6 +260,13 @@
 		background-position: center;
 		background-repeat: no-repeat;
 		background-size: contain;
+	}
+	/* Intro card: fill the entire album-cover box edge-to-edge (icon.png has a
+	   14px transparent border on a 128px canvas, so 128% zooms it flush). */
+	.cover-placeholder.full {
+		width: 100%;
+		height: 100%;
+		background-size: 128%;
 	}
 	.song-text {
 		min-width: 0;
@@ -250,7 +288,7 @@
 		display: inline-block;
 		margin: 0 0.6em;
 	}
-	/* Centre layout: title and artist sit side by side, much larger. */
+	/* Centre layout: title and artist sit side by side using the same font sizes as left/right. */
 	.song-info[data-pos='middle'] .song-text {
 		display: flex;
 		flex-direction: row;
@@ -259,7 +297,6 @@
 	}
 	.song-info[data-pos='middle'] .title,
 	.song-info[data-pos='middle'] .artist {
-		font-size: clamp(13.75px, 0.911vw, 30px);
 		white-space: nowrap;
 		margin-top: 0;
 	}
@@ -323,6 +360,11 @@
 		padding: 0.35em 0.55em;
 		border-radius: 0.15em;
 		background: var(--text-bg);
+	}
+	:global(.window[data-bg='half']) .loader-card {
+		padding: 0.35em 0.55em;
+		border-radius: 0.15em;
+		background: color-mix(in srgb, var(--text-bg) 52%, transparent);
 	}
 	/* the lyric-change indicator: a minimal circular spinner */
 	.loader-cover {

@@ -1,4 +1,4 @@
-import { BLANK_TARGET_GAP_MS, GAP_FILL_THRESHOLD_MS, PLAIN_LINE_MS } from './timing';
+import { BLANK_TARGET_GAP_MS, COUNTDOWN_MS, GAP_FILL_THRESHOLD_MS, PLAIN_LINE_MS } from './timing';
 import type { Line, TimedWord } from './types';
 import { isNote } from './words';
 
@@ -127,12 +127,26 @@ export function mergeBlankLines(lines: Line[]): Line[] {
 }
 
 /**
- * Injects instrumental blank lines the way the legacy client does: a leading
- * blank when the first line starts late, a mid-gap blank inside long gaps
- * between two text lines, and a trailing blank after the last text line
- * (clamped just before the song ends when the duration is known).
- * A line that is only music notes already counts as a blank, so it never gets
- * a second one next to it.
+ * Removes blank lines shorter than `minDurationMs` (default 3 s) on the
+ * frontend only (raw cached lyrics remain untouched), so every remaining
+ * non-trailing blank line is long enough to immediately show the 3 s
+ * countdown dots.
+ */
+export function pruneShortBlankLines(lines: Line[], minDurationMs = COUNTDOWN_MS): Line[] {
+	return lines.filter((line, i) => {
+		if (!line.blank) return true;
+		const next = lines[i + 1];
+		if (!next) return true; // keep trailing outro blank
+		return next.t - line.t >= minDurationMs;
+	});
+}
+
+/**
+ * Injects instrumental blank lines on the frontend only: a leading blank ONLY
+ * when the first line is not already blank and starts after 3 seconds, a
+ * mid-gap blank inside long gaps between two text lines, and a trailing blank
+ * after the last text line (clamped just before the song ends when the
+ * duration is known).
  */
 export function injectBlankLines(lines: Line[], durationSeconds = 0): Line[] {
 	if (!lines.length) return lines;
@@ -140,7 +154,7 @@ export function injectBlankLines(lines: Line[], durationSeconds = 0): Line[] {
 	const out: Line[] = [];
 
 	const first = lines[0];
-	if (!isBlank(first) && first.t > 0) {
+	if (!isBlank(first) && first.t > COUNTDOWN_MS) {
 		out.push({ t: 0, text: '', blank: true, injected: 'leading' });
 	}
 
@@ -214,5 +228,5 @@ export function lyricsToLines(data: unknown, durationSeconds = 0): Line[] {
 			}
 			return out;
 		});
-	return injectBlankLines(mergeBlankLines(mapped), durationSeconds);
+	return injectBlankLines(pruneShortBlankLines(mergeBlankLines(mapped)), durationSeconds);
 }

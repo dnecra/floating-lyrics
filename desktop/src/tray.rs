@@ -23,6 +23,7 @@ pub struct TrayHandles {
     pub hover_hide: CheckMenuItem<tauri::Wry>,
     pub fancy: CheckMenuItem<tauri::Wry>,
     pub blur: CheckMenuItem<tauri::Wry>,
+    pub word_sync: CheckMenuItem<tauri::Wry>,
     pub pause: CheckMenuItem<tauri::Wry>,
     pub lyric_control: CheckMenuItem<tauri::Wry>,
 }
@@ -101,6 +102,14 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
+    let word_sync = CheckMenuItem::with_id(
+        app,
+        "word_sync",
+        "Word Sync",
+        true,
+        true,
+        None::<&str>,
+    )?;
     let playback_separator = PredefinedMenuItem::separator(app)?;
     let pause = CheckMenuItem::with_id(
         app,
@@ -157,6 +166,7 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
         items.push(&visuals_separator);
         items.push(&fancy);
         items.push(&blur);
+        items.push(&word_sync);
         items.push(&playback_separator);
         items.push(&pause);
         items.push(&restart);
@@ -178,6 +188,7 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
         hover_hide,
         fancy,
         blur,
+        word_sync,
         pause,
         lyric_control,
     });
@@ -250,6 +261,17 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                 }
             },
         ),
+        "word_sync" => crate::eval_bool(
+            app,
+            "window.toggleWordSync ? !!window.toggleWordSync() : null",
+            |app, enabled| {
+                if let Some(handles) = app.try_state::<TrayHandles>() {
+                    if let Some(enabled) = enabled {
+                        let _ = handles.word_sync.set_checked(enabled);
+                    }
+                }
+            },
+        ),
         "pause_lyrics" => crate::eval_bool(
             app,
             "window.toggleLyrics ? !!window.toggleLyrics() : null",
@@ -310,6 +332,7 @@ pub fn sync_page_toggles(app: &AppHandle) {
         return {
             fancy: !(root && root.classList.contains('dev-no-fancy')),
             blur: !(root && root.classList.contains('dev-no-blur')),
+            wordSync: window.__isWordSyncEnabled ? !!window.__isWordSyncEnabled() : true,
             pause: !!(window.__isLyricsManuallyPaused
                 ? window.__isLyricsManuallyPaused()
                 : (body && body.classList.contains('lyrics-window-hidden')))
@@ -329,6 +352,7 @@ pub fn sync_page_toggles(app: &AppHandle) {
         };
         let _ = handles.fancy.set_checked(flag("fancy", true));
         let _ = handles.blur.set_checked(flag("blur", true));
+        let _ = handles.word_sync.set_checked(flag("wordSync", true));
         let _ = handles.pause.set_checked(flag("pause", false));
     });
 }

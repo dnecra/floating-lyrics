@@ -121,6 +121,12 @@ body.lyrics-window-hidden {
 .window[data-pos='left']::before { --backdrop-x: 16%; --backdrop-y: 78%; }
 .window[data-pos='middle']::before { --backdrop-x: 50%; --backdrop-y: 62%; }
 .window[data-pos='right']::before { --backdrop-x: 84%; --backdrop-y: 78%; }
+.window[data-vpos='top'] {
+	grid-template: var(--dock-h) minmax(0, 1fr) / minmax(0, 1fr);
+}
+.window[data-vpos='top'][data-pos='left']::before { --backdrop-x: 16%; --backdrop-y: 22%; }
+.window[data-vpos='top'][data-pos='middle']::before { --backdrop-x: 50%; --backdrop-y: 28%; }
+.window[data-vpos='top'][data-pos='right']::before { --backdrop-x: 84%; --backdrop-y: 22%; }
 .window[data-controls-open='true']::before { opacity: 1; }
 @media (prefers-reduced-motion: reduce) {
 	.window,
@@ -132,6 +138,8 @@ body.lyrics-window-hidden {
 /* the lyric column, and the width guide laid exactly over it. Each song's column sits in a
    .deck; during a song change two decks overlap in the same cell. */
 .window > .deck { grid-area: 1 / 1; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-height: 0; }
+.window[data-vpos='top'] > .deck,
+.window[data-vpos='top'] > .width-guide { grid-area: 2 / 1; }
 .window > .deck { transition: opacity 0.35s ease, visibility 0s; }
 @media (prefers-reduced-motion: reduce) {
 	.window > .deck { transition: none; }
@@ -149,6 +157,7 @@ body.lyrics-window-hidden {
 /* Keep a new lyric deck completely unpainted until song info has finished appearing. */
 .lyric-container.waiting .lyric-region { opacity: 0; visibility: hidden; }
 .window > .width-guide { align-self: end; height: 72vh; max-height: 100%; }
+.window[data-vpos='top'] > .width-guide { align-self: start; }
 
 /* feathered top and bottom around the three lines (positions set by Lyrics.svelte) */
 @property --feather-a { syntax: '<length>'; inherits: false; initial-value: 0px; }
@@ -173,6 +182,8 @@ body.lyrics-window-hidden {
 
 .window > .song-info,
 .window > .lyric-control { grid-area: 2 / 1; align-self: center; height: var(--dock-h); }
+.window[data-vpos='top'] > .song-info,
+.window[data-vpos='top'] > .lyric-control { grid-area: 1 / 1; }
 
 /* ---- lyric line ------------------------------------------------------ */
 
@@ -199,7 +210,8 @@ body.lyrics-window-hidden {
 }
 /* Lyrics.svelte sets data-look; 'far' lines keep the opacity: 0 above */
 .line[data-look='near'] { opacity: var(--line-inactive-opacity); }
-.line[data-look='active'] {
+.line[data-look='active'],
+.line.singing {
 	opacity: var(--line-active-opacity);
 	filter: blur(0px) brightness(var(--line-active-brightness));
 	transition-duration: 0.6s, 0.25s;
@@ -248,19 +260,59 @@ body.lyrics-window-hidden {
 	display: inline-block; position: relative; isolation: isolate; white-space: nowrap;
 	padding: 0 var(--text-bg-inset);
 }
-/* word-synced lines: words dim until their timestamp is reached; the fade is kept
-   short and front-loaded so a word lights the moment it is sung */
+/* word-synced lines: Apple-Music-style smooth left-to-right gradient sweep
+   with subtle buoyancy and luminous edge, driven by `--fill` (0..1). */
 .word {
 	transition: opacity 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.word.synced-word {
+	--fill: 0;
+	--lift: 0;
+	--fill-glow: 0;
+	translate: 0 calc(var(--lift) * -0.06em);
+	transition: opacity 220ms cubic-bezier(0.16, 1, 0.3, 1), translate 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.word.synced-word .word-fill {
+	display: inline-block;
+	/* Expand the background-clip paint box without changing layout metrics so
+	   descenders (g, j, p, q, y) and tall accents overflow cleanly on top of
+	   the text background instead of getting clipped at the line box edge. */
+	padding: 0.28em 0.04em;
+	margin: -0.28em -0.04em;
+	color: transparent;
+	-webkit-text-fill-color: transparent;
+	background-clip: text;
+	-webkit-background-clip: text;
+	background-image: linear-gradient(
+		90deg,
+		var(--ink-bright) 0%,
+		var(--ink-bright) calc(var(--fill) * 116% - 16%),
+		color-mix(in srgb, var(--ink) 30%, transparent) calc(var(--fill) * 116%),
+		color-mix(in srgb, var(--ink) 30%, transparent) 100%
+	);
+	filter: drop-shadow(0 0 0.16em color-mix(in srgb, var(--ink-bright) calc(var(--fill-glow) * 65%), transparent));
 }
 .word.unsung {
 	opacity: 0.3;
 }
-/* lines not being sung; a little higher, because the whole line is already dimmed */
-.line.unlit .word {
+/* lines not being sung; a little higher, because the whole line is already dimmed.
+   `.synced-word` already renders unsung words at 30% ink inside `.word-fill`, so
+   avoid double-dimming it (which would hide the upcoming active line's stagger
+   animation and cause an opacity pop when word sync starts). */
+.line.unlit .word:not(.synced-word) {
 	opacity: 0.42;
 	/* a sung line dims gently; lighting a word up stays quick (.word above) */
 	transition: opacity 0.9s ease;
+}
+.line.unlit .word.synced-word {
+	translate: 0 0;
+}
+.line.unlit .word.synced-word .word-fill {
+	filter: none;
+}
+@media (prefers-reduced-motion: reduce) {
+	.word.synced-word { translate: 0 0; }
+	.word.synced-word .word-fill { filter: none; }
 }
 /* text background, one box per word */
 .word::before {
@@ -288,11 +340,21 @@ body.lyrics-window-hidden {
 .joined .word:not(:last-child), .joined .word:not(:last-child) .glow { padding-right: 0; }
 .joined .word:not(:first-child)::before { border-top-left-radius: 0; border-bottom-left-radius: 0; }
 .joined .word:not(:last-child)::before { border-top-right-radius: 0; border-bottom-right-radius: 0; }
-.line .word.note { font-size: 0.5em; }
+.line .word.note { font-size: 0.5em; line-height: 1; }
+/* Tightly center blank/interlude lines so `♪` and countdown dots have identical
+   visual spacing against `.song-info` in both top and bottom positions. */
+.line.blank .text {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	height: 0.65em;
+}
+.window[data-pos='left'] .line.blank .text { justify-content: flex-start; }
+.window[data-pos='right'] .line.blank .text { justify-content: flex-end; }
 
 /* countdown: three small dots cross-fade over the note. They are positioned on top of it, so they never
    add a row, and they are not words, so they get no text background. */
-.interlude { display: inline-flex; position: relative; }
+.interlude { display: inline-flex; align-items: center; position: relative; }
 .line .interlude .word.note { transition: opacity 0.4s ease 0.14s, transform 0.55s cubic-bezier(0.22, 1, 0.36, 1) 0.14s; }
 .line .interlude.counting .word.note { opacity: 0; transform: scale(0.7); transition-delay: 0s, 0s; }
 .dots {
@@ -323,8 +385,9 @@ body.lyrics-window-hidden {
 	.dots i { transform: none; }
 }
 
-/* text background: off, or the color theme's (set on .window by the page) */
+/* text background: off, half-transparent, or solid (set on .window by the page) */
 .window[data-bg='none'] .word::before { opacity: 0; }
+.window[data-bg='half'] .word::before { background: color-mix(in srgb, var(--text-bg) 52%, transparent); }
 
 /* blank-line cutoff: lines before the latest blank fade out over 2s.
    On the line's rows, because Lyrics.svelte animates the opacity of .line itself. */
@@ -354,6 +417,12 @@ html.dev-no-fancy .word {
 }
 html.dev-no-fancy .word .glow {
 	display: none !important;
+}
+html.dev-no-fancy .word.synced-word {
+	translate: 0 0 !important;
+}
+html.dev-no-fancy .word.synced-word .word-fill {
+	filter: none !important;
 }
 html.dev-no-fancy .lyric-region.entering .line {
 	transition-duration: 0.45s !important;

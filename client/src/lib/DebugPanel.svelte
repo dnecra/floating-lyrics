@@ -152,7 +152,7 @@
 			]],
 			['Sizes', sizes()],
 			['Display', [
-				['layout', `${settings.position}, ${Math.round(settings.width)}%, ${+settings.effectiveFontSize.toFixed(1)}px`],
+				['layout', `${settings.position}/${settings.verticalPosition}, ${Math.round(settings.width)}%, ${+settings.effectiveFontSize.toFixed(1)}px`],
 				['theme', `${settings.colorTheme}, cover seed ${server.coverSeed?.toString(16) ?? '-'}`],
 				['style', `${settings.fontWeightPreset}, bg ${settings.backgroundPreset}, romaji ${settings.romanizationMode}`]
 			]]

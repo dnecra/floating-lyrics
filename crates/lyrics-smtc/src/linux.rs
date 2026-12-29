@@ -15,10 +15,10 @@ use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{OwnedValue, Value as ZValue};
 
 use crate::{
-    cover_aspect_ratio, detect_mime, is_active_status, is_browser_session,
-    is_definitely_not_music, is_music_eligible_session, now_ms, prefer_previous_session,
-    select_best_session, stable_video_id, MediaPlaybackType, MediaSource, PlaybackStatus,
-    SessionSnapshot, SmtcPayload, STALE_PLAYING_MS,
+    cover_aspect_ratio, detect_mime, effective_artist, is_active_status, is_browser_session,
+    is_music_eligible_session, now_ms, prefer_previous_session, select_best_session,
+    stable_video_id, MediaPlaybackType, MediaSource, PlaybackStatus, SessionSnapshot, SmtcPayload,
+    STALE_PLAYING_MS,
 };
 
 const PLAYING_POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -188,20 +188,20 @@ impl LinuxMediaSource {
         };
         self.next_wake = Some(Instant::now() + interval);
 
+        let artist = effective_artist(&chosen.snapshot.artist, &chosen.snapshot.album_artist).to_string();
         let video_id = stable_video_id(
             &chosen.snapshot.title,
-            &chosen.snapshot.artist,
+            &artist,
             &chosen.snapshot.album,
             &chosen.snapshot.source_app,
         );
         let payload = SmtcPayload {
             has_session: true,
             no_session_reason: None,
-            is_music_eligible: is_music_eligible_session(&chosen.snapshot)
-                || !is_definitely_not_music(&chosen.snapshot),
+            is_music_eligible: is_music_eligible_session(&chosen.snapshot),
             video_id: Some(video_id),
             title: Some(chosen.snapshot.title.clone()),
-            artist: Some(chosen.snapshot.artist.clone()),
+            artist: Some(artist),
             album: (!chosen.snapshot.album.is_empty()).then(|| chosen.snapshot.album.clone()),
             elapsed_seconds: chosen.elapsed_seconds,
             song_duration: chosen.snapshot.duration_seconds,

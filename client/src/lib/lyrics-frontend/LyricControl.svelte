@@ -2,8 +2,27 @@
 	import { animate, stagger } from 'motion';
 	import { onMount } from 'svelte';
 	import { clampWidth as limitWidth, WIDTH_DEFAULT, WIDTH_MAX, WIDTH_MIN } from './lyric-limits';
-	import { BACKGROUND_PRESETS, COLOR_THEMES, FONT_WEIGHT_PRESETS, nextInCycle, ROMANIZATION_MODES, LYRIC_FONTS, FONT_FAMILY_NAMES } from './settings.svelte';
-	import type { LyricMode, LyricAnimation, BackgroundPreset, ColorTheme, FontWeightPreset, Place, RomanizationMode, LyricFont } from './types';
+	import {
+		BACKGROUND_PRESETS,
+		COLOR_THEMES,
+		FONT_WEIGHT_PRESETS,
+		LYRIC_ANIMATIONS,
+		LYRIC_FONTS,
+		FONT_FAMILY_NAMES,
+		ROMANIZATION_MODES,
+		nextInCycle
+	} from './settings.svelte';
+	import type {
+		LyricMode,
+		LyricAnimation,
+		BackgroundPreset,
+		ColorTheme,
+		FontWeightPreset,
+		Place,
+		VerticalPlace,
+		RomanizationMode,
+		LyricFont
+	} from './types';
 
 	type Props = {
 		romanizationMode?: RomanizationMode;
@@ -11,18 +30,17 @@
 		fontFamily?: LyricFont;
 		backgroundPreset?: BackgroundPreset;
 		place?: Place;
+		vpos?: VerticalPlace;
 		colorTheme?: ColorTheme;
 		width?: number;
 		/** Whether the button bar is showing. The page uses it to move the song info out of the way. */
 		visible?: boolean;
 		/** Keeps the bar open regardless of hover (the Alt+Shift+F hold). */
 		forceVisible?: boolean;
-		/** Shows the top-right close button while Lyric Control is latched from the tray. */
+		/** Shows the bare X close icon on the outer end while Lyric Control is latched from the tray. */
 		showClose?: boolean;
 		closeLyricControl?: () => void;
 		hasSubs?: boolean;
-		hasWords?: boolean;
-		karaoke?: boolean;
 		lyricAnimation?: LyricAnimation;
 		lyricMode?: LyricMode;
 		/** Changes the font size by this many steps; positive is bigger. */
@@ -36,14 +54,13 @@
 		backgroundPreset = $bindable<BackgroundPreset>('solid'),
 		colorTheme = $bindable<ColorTheme>('dynamic'),
 		place = $bindable<Place>('middle'),
+		vpos = $bindable<VerticalPlace>('bottom'),
 		width = $bindable(WIDTH_DEFAULT),
 		visible = $bindable(false),
 		forceVisible = false,
 		showClose = false,
 		closeLyricControl = () => {},
 		hasSubs = false,
-		hasWords = false,
-		karaoke = $bindable(true),
 		lyricAnimation = $bindable<LyricAnimation>('bounce'),
 		lyricMode = $bindable<LyricMode>('scroll'),
 		onFontStep = () => {}
@@ -57,10 +74,24 @@
 	const PLACES: Place[] = ['left', 'middle', 'right'];
 	const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-	const aligns = $derived(place === 'left' ? [1, 1, 1] : place === 'middle' ? [3, 1, 3] : [5, 1, 5]);
+	const ANIMATION_LABELS: Record<LyricAnimation, string> = {
+		bounce: 'word bounce',
+		float: 'gentle float',
+		wave: 'tilt wave',
+		elastic: 'elastic pop',
+		none: 'off'
+	};
+	const BG_LABELS: Record<BackgroundPreset, string> = {
+		none: 'off',
+		half: 'half',
+		solid: 'solid'
+	};
 
 	function cyclePlace() {
 		place = PLACES[(PLACES.indexOf(place) + 1) % PLACES.length];
+	}
+	function toggleVpos() {
+		vpos = vpos === 'bottom' ? 'top' : 'bottom';
 	}
 	function clampWidth(value: number) {
 		return Math.round(limitWidth(value));
@@ -93,8 +124,8 @@
 		hideTimer = setTimeout(() => (open = false), delay);
 	}
 
-	// The controls open from the lyric region (where the lyrics rest). Once open, the way
-	// down to the buttons counts too, so the pointer can travel there without losing them.
+	// The controls open from the lyric region (where the lyrics rest). Once open, the path
+	// to the buttons counts too, so the pointer can travel there without losing them.
 	const REACH = 24; // px of slack around the region
 	function overRegion(e: PointerEvent): boolean {
 		if (e.target instanceof Element && e.target.closest('.ctl-item, .lyric-control-close, .edge, .font-rail')) return true;
@@ -102,9 +133,6 @@
 		const box = region?.getBoundingClientRect();
 		let area: { left: number; right: number; top: number; bottom: number };
 		if (box && region?.childElementCount) {
-			// The region holds every line of the song, so its own box spans the whole column.
-			// The mover publishes where the lines actually rest, in stage coordinates:
-			// hover there, not over the empty container around it.
 			const stage = region.closest<HTMLElement>('.lyric-container')?.getBoundingClientRect();
 			const top = Number(region.dataset.top);
 			const bottom = Number(region.dataset.bottom);
@@ -120,17 +148,18 @@
 		}
 		let { left, right, top, bottom } = area;
 		if (open) {
-			// the size control sits above the lyrics: the way up to it counts too
 			const rail = document.querySelector('.font-rail')?.getBoundingClientRect();
 			if (rail) {
 				left = Math.min(left, rail.left);
 				right = Math.max(right, rail.right);
 				top = Math.min(top, rail.top);
+				bottom = Math.max(bottom, rail.bottom);
 			}
 			const items = bar.querySelectorAll('.ctl-item, .lyric-control-close');
 			left = Math.min(left, items[0]?.getBoundingClientRect().left ?? left);
 			right = Math.max(right, items[items.length - 1]?.getBoundingClientRect().right ?? right);
-			bottom = window.innerHeight;
+			if (vpos === 'top') top = 0;
+			else bottom = window.innerHeight;
 		}
 		return e.clientX >= left - REACH && e.clientX <= right + REACH && e.clientY >= top - REACH && e.clientY <= bottom + REACH;
 	}
@@ -180,6 +209,8 @@
 	$effect(() => {
 		if (!bar) return;
 		const on = visible;
+		const dy = vpos === 'top' ? -10 : 10;
+		const itemDy = vpos === 'top' ? -6 : 6;
 		if (calm()) {
 			bar.style.opacity = on ? '1' : '0';
 			wasShown = on;
@@ -187,7 +218,7 @@
 		}
 		animate(
 			bar,
-			{ opacity: on ? 1 : 0, transform: on ? 'translateY(0px)' : 'translateY(10px)' },
+			{ opacity: on ? 1 : 0, transform: on ? 'translateY(0px)' : `translateY(${dy}px)` },
 			{ duration: 0.22, ease: 'easeOut' }
 		);
 		if (on && !wasShown) {
@@ -196,7 +227,7 @@
 				const run = ++reveal;
 				animate(
 					items,
-					{ opacity: [0, 1], transform: ['translateY(6px)', 'translateY(0px)'] },
+					{ opacity: [0, 1], transform: [`translateY(${itemDy}px)`, 'translateY(0px)'] },
 					{ duration: 0.3, delay: stagger(0.03), ease: 'easeOut' }
 				).finished.then(() => {
 					// Motion leaves its end values behind as inline styles, which beat the CSS for
@@ -306,8 +337,8 @@
 		title="Close lyric control"
 		onclick={closeLyricControl}
 	>
-		<svg viewBox="0 0 16 16" aria-hidden="true">
-			<path d="M3 3 13 13M13 3 3 13" />
+		<svg viewBox="0 0 20 20" aria-hidden="true">
+			<path d="M5 5 15 15M15 5 5 15" />
 		</svg>
 	</button>
 {/snippet}
@@ -317,6 +348,7 @@
 	bind:this={bar}
 	data-visible={visible}
 	data-pos={place}
+	data-vpos={vpos}
 	role="toolbar"
 	tabindex="-1"
 	aria-label="Lyric controls"
@@ -330,125 +362,189 @@
 		hideSoon();
 	}}
 >
-			{#if showClose && place === 'right'}
-				{@render closeButton()}
+	{#if showClose && place === 'right'}
+		{@render closeButton()}
+	{/if}
+
+	<!-- Horizontal Position: 3 sleek alignment bars -->
+	<button class="ctl-item" type="button" onclick={cyclePlace} aria-label={`Horizontal position: ${place}`}>
+		<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+			{#if place === 'left'}
+				<path d="M3.5 5.5h11M3.5 10h13M3.5 14.5h8" />
+			{:else if place === 'right'}
+				<path d="M5.5 5.5h11M3.5 10h13M8.5 14.5h8" />
+			{:else}
+				<path d="M4.5 5.5h11M3.5 10h13M6 14.5h8" />
 			{/if}
+		</svg>
+		<span class="label">Position · {place}</span>
+	</button>
 
-			<button class="ctl-item" type="button" onclick={cyclePlace} aria-label={`Lyrics position: ${place}`}>
-				<svg class="large" viewBox="0 0 16 16" aria-hidden="true">
-					<rect x="1.2" y="2.7" width="13.6" height="10.6" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.3" />
-					<rect x={place === 'left' ? 3.3 : place === 'right' ? 8.7 : 6} y="5" width="4" height="6" rx="1" fill="currentColor" />
-				</svg>
-				<span class="label">Position · {place}</span>
-			</button>
-
-			<button class="ctl-item" type="button" onclick={() => (lyricMode = lyricMode === 'scroll' ? 'single' : 'scroll')} aria-label={`Lyric mode: ${lyricMode}`}>
-				<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
-					<path d={lyricMode === 'single' ? 'M3 8h10' : 'M4.5 4h7M3 8h10M4.5 12h7'} />
-				</svg>
-				<span class="label">Mode · {lyricMode}</span>
-			</button>
-
-			<button class="ctl-item" type="button" onclick={() => (lyricAnimation = lyricAnimation === 'bounce' ? 'none' : 'bounce')} aria-label={`Bounce: ${lyricAnimation === 'bounce' ? 'on' : 'off'}`} aria-pressed={lyricAnimation === 'bounce'}>
-				<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round">
-					<g opacity={lyricAnimation === 'bounce' ? 1 : 0.5}>
-						<circle cx="10" cy="6" r="4.5" />
-						<path d="M6 4a4.5 4.5 0 1 0 6 6M4 6a4.5 4.5 0 1 0 6 6" />
-					</g>
-					{#if lyricAnimation !== 'bounce'}<path d="M2 2l12 12" />{/if}
-				</svg>
-				<span class="label">Bounce · {lyricAnimation === 'bounce' ? 'on' : 'off'}</span>
-			</button>
-
-			<button class="ctl-item" class:on={karaoke && hasWords} type="button" disabled={!hasWords} onclick={() => (karaoke = !karaoke)} aria-pressed={karaoke && hasWords} aria-label="Word Sync">
-				<svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor">
-					<!-- two rows of words, filled up to the one being sung -->
-					<rect x="1" y="3.5" width="7.5" height="3.4" rx="1.7" />
-					<rect x="10" y="3.5" width="5" height="3.4" rx="1.7" />
-					<rect x="1" y="9.1" width="4.5" height="3.4" rx="1.7" />
-					<rect x="7" y="9.1" width="8" height="3.4" rx="1.7" opacity={karaoke && hasWords ? 0.3 : 1} />
-				</svg>
-				<span class="label">Word Sync · {!hasWords ? 'unavailable' : karaoke ? 'on' : 'off'}</span>
-			</button>
-
-			<button
-				class="ctl-item"
-				class:on={hasSubs && romanizationMode !== 'off'}
-				disabled={!hasSubs}
-				type="button"
-				onclick={() => (romanizationMode = nextInCycle(ROMANIZATION_MODES, romanizationMode))}
-				aria-pressed={romanizationMode !== 'off'}
-				aria-label="Translation mode"
-			>
-				<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-					<g opacity={hasSubs && romanizationMode === 'off' ? 0.5 : 1}>
-						<path d="M1.3 3.3h8M5.3 1.4v1.9M7.6 3.3C7 6.7 4.6 9.2 1.6 10.4M3.2 5.4c1 2.3 2.8 4 5 4.9" />
-						<path d="m7.8 14.6 3.4-7.8 3.4 7.8M9.1 12h4.2" />
-					</g>
-					{#if hasSubs && romanizationMode === 'off'}<path d="M2 14.5 14.5 2" />{/if}
-				</svg>
-				<span class="label">Translation · {hasSubs ? romanizationMode : 'unavailable'}</span>
-			</button>
-
-			<button
-				class="ctl-item"
-				type="button"
-				onclick={() => (fontFamily = nextInCycle(LYRIC_FONTS, fontFamily))}
-				aria-label={`Font: ${FONT_FAMILY_NAMES[fontFamily]}`}
-			>
-				<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-					<path d="M2.5 5V2.5h11V5M8 2.5v11M5.5 13.5h5" />
-				</svg>
-				<span class="label">Font · {FONT_FAMILY_NAMES[fontFamily]}</span>
-			</button>
-
-			<button
-				class="ctl-item"
-				type="button"
-				onclick={() => (fontWeightPreset = nextInCycle(FONT_WEIGHT_PRESETS, fontWeightPreset))}
-				aria-label="Font weight"
-			>
-				<span class="glyph" aria-hidden="true" style:font-weight={fontWeightPreset === 'thin' ? 400 : fontWeightPreset === 'regular' ? 600 : 800}>A</span>
-				<span class="label">Weight · {fontWeightPreset}</span>
-			</button>
-
-			<button
-				class="ctl-item"
-				type="button"
-				onclick={() => (colorTheme = nextInCycle(COLOR_THEMES, colorTheme))}
-				aria-label={`Color theme: ${colorTheme}`}
-			>
-				<span class="swatch" class:dynamic={colorTheme === 'dynamic'} aria-hidden="true"></span>
-				<span class="label">Color · {colorTheme}</span>
-			</button>
-
-			<button
-				class="ctl-item"
-				class:on={backgroundPreset !== 'none'}
-				type="button"
-				onclick={() => (backgroundPreset = nextInCycle(BACKGROUND_PRESETS, backgroundPreset))}
-				aria-pressed={backgroundPreset !== 'none'}
-				aria-label="Text background"
-			>
-				<svg viewBox="0 0 16 16" aria-hidden="true">
-					{#if backgroundPreset !== 'none'}
-						<rect x="1.5" y="1.5" width="13" height="13" rx="3.2" fill="currentColor" />
-					{:else}
-						<rect x="1.8" y="1.8" width="12.4" height="12.4" rx="3" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.4 2" />
-					{/if}
-					<path d="M5 11.4 8 4.6l3 6.8M6.2 9h3.6" fill="none" stroke={backgroundPreset !== 'none' ? '#222' : 'currentColor'} stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-				</svg>
-				<span class="label">Background · {backgroundPreset}</span>
-			</button>
-
-			{#if showClose && place !== 'right'}
-				{@render closeButton()}
+	<!-- Vertical Position: top vs bottom dock anchor -->
+	<button class="ctl-item" type="button" onclick={toggleVpos} aria-label={`Vertical position: ${vpos}`}>
+		<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+			<rect x="3" y="3" width="14" height="14" rx="3.2" opacity="0.55" />
+			{#if vpos === 'top'}
+				<rect x="5.5" y="5.5" width="9" height="2.6" rx="1.2" fill="currentColor" stroke="none" />
+				<path d="M10 10.5v3.5m-2-1.8 2 2 2-2" />
+			{:else}
+				<rect x="5.5" y="11.9" width="9" height="2.6" rx="1.2" fill="currentColor" stroke="none" />
+				<path d="M10 9.5V6m-2 1.8 2-2 2 2" />
 			{/if}
+		</svg>
+		<span class="label">Anchor · {vpos}</span>
+	</button>
 
+	<!-- Lyric Mode: multi-line scroll vs single spotlight line -->
+	<button class="ctl-item" type="button" onclick={() => (lyricMode = lyricMode === 'scroll' ? 'single' : 'scroll')} aria-label={`Lyric mode: ${lyricMode}`}>
+		<svg viewBox="0 0 20 20" aria-hidden="true">
+			{#if lyricMode === 'single'}
+				<rect x="2.5" y="8.4" width="15" height="3.2" rx="1.6" fill="currentColor" />
+				<rect x="6" y="4.2" width="8" height="1.5" rx="0.75" fill="currentColor" opacity="0.22" />
+				<rect x="6" y="14.3" width="8" height="1.5" rx="0.75" fill="currentColor" opacity="0.22" />
+			{:else}
+				<rect x="4.5" y="4" width="11" height="2.2" rx="1.1" fill="currentColor" opacity="0.45" />
+				<rect x="2.5" y="8.7" width="15" height="2.6" rx="1.3" fill="currentColor" />
+				<rect x="4.5" y="13.8" width="11" height="2.2" rx="1.1" fill="currentColor" opacity="0.45" />
+			{/if}
+		</svg>
+		<span class="label">Mode · {lyricMode}</span>
+	</button>
+
+	<!-- Animation Preset: bounce / float / wave / bloom / none -->
+	<button
+		class="ctl-item"
+		class:on={lyricAnimation !== 'none'}
+		type="button"
+		onclick={() => (lyricAnimation = nextInCycle(LYRIC_ANIMATIONS, lyricAnimation))}
+		aria-label={`Animation: ${ANIMATION_LABELS[lyricAnimation]}`}
+		aria-pressed={lyricAnimation !== 'none'}
+	>
+		<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+			{#if lyricAnimation === 'bounce'}
+				<path d="M3 15.5h14" opacity="0.4" />
+				<path d="M4.5 13c1.6-4.8 3.3-7 5.5-7s3.9 2.2 5.5 7" />
+				<circle cx="10" cy="6" r="2.1" fill="currentColor" stroke="none" />
+			{:else if lyricAnimation === 'float'}
+				<path d="M3.5 12.5c2.2-1.8 4.2-1.8 6.5 0s4.3 1.8 6.5 0" opacity="0.55" />
+				<path d="M4.5 8c2-1.8 3.8-1.8 5.5 0s3.5 1.8 5.5 0" />
+				<circle cx="10" cy="4.2" r="1.4" fill="currentColor" stroke="none" />
+			{:else if lyricAnimation === 'wave'}
+				<path d="M2.5 10c1.4-4.5 3.1-4.5 4.5 0s3.1 4.5 4.5 0 3.1-4.5 4.5 0" />
+				<circle cx="16.8" cy="10" r="1.4" fill="currentColor" stroke="none" />
+			{:else if lyricAnimation === 'elastic'}
+				<path d="M4 6.5c3.5-2.5 8.5-2.5 12 0" />
+				<path d="M4 13.5c3.5 2.5 8.5 2.5 12 0" />
+				<ellipse cx="10" cy="10" rx="3.4" ry="2.1" fill="currentColor" stroke="none" />
+			{:else}
+				<circle cx="10" cy="10" r="5" opacity="0.4" />
+				<path d="M4 16 16 4" />
+			{/if}
+		</svg>
+		<span class="label">Animation · {ANIMATION_LABELS[lyricAnimation]}</span>
+	</button>
+
+	<!-- Translation / Romanization -->
+	<button
+		class="ctl-item"
+		class:on={hasSubs && romanizationMode !== 'off'}
+		disabled={!hasSubs}
+		type="button"
+		onclick={() => (romanizationMode = nextInCycle(ROMANIZATION_MODES, romanizationMode))}
+		aria-pressed={romanizationMode !== 'off'}
+		aria-label="Translation mode"
+	>
+		<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round">
+			<g opacity={hasSubs && romanizationMode === 'off' ? 0.42 : 1}>
+				<path d="M3 5.2h7.4M6.7 3.4v1.8M9 5.2c-.6 3-2.7 5.4-5.5 6.5M4.8 7.5c.9 1.9 2.3 3.3 4.2 4.1" />
+				<path d="m10.8 16.5 3.1-7.4 3.1 7.4M11.9 14h4" />
+			</g>
+			{#if hasSubs && romanizationMode === 'off'}
+				<path d="M3.5 16.5 16.5 3.5" />
+			{/if}
+		</svg>
+		<span class="label">Translation · {hasSubs ? romanizationMode : 'unavailable'}</span>
+	</button>
+
+	<!-- Font Family -->
+	<button
+		class="ctl-item"
+		type="button"
+		onclick={() => (fontFamily = nextInCycle(LYRIC_FONTS, fontFamily))}
+		aria-label={`Font: ${FONT_FAMILY_NAMES[fontFamily]}`}
+	>
+		<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+			{#if fontFamily === 'geist-mono'}
+				<path d="M5.5 4.5 3 10l2.5 5.5M14.5 4.5 17 10l-2.5 5.5M8.2 7h3.6M10 7v6.2M8.6 13.2h2.8" />
+			{:else}
+				<path d="M3.5 14.5 7 5.5l3.5 9M4.7 11.7h4.6" />
+				<path d="M16.5 11.4v3.1m0-1.9a2.1 2.1 0 1 0 0 1.4" />
+			{/if}
+		</svg>
+		<span class="label">Font · {FONT_FAMILY_NAMES[fontFamily]}</span>
+	</button>
+
+	<!-- Font Weight: stepped visual gauge -->
+	<button
+		class="ctl-item"
+		type="button"
+		onclick={() => (fontWeightPreset = nextInCycle(FONT_WEIGHT_PRESETS, fontWeightPreset))}
+		aria-label={`Font weight: ${fontWeightPreset}`}
+	>
+		<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+			<path
+				d="M6.2 13.5 10 4.5l3.8 9M7.5 10.7h5"
+				stroke-width={fontWeightPreset === 'thin' ? 1.2 : fontWeightPreset === 'regular' ? 1.85 : 2.6}
+			/>
+			<circle cx="6.8" cy="16.5" r="1.1" fill="currentColor" stroke="none" />
+			<circle cx="10" cy="16.5" r="1.1" fill="currentColor" stroke="none" opacity={fontWeightPreset === 'thin' ? 0.25 : 1} />
+			<circle cx="13.2" cy="16.5" r="1.1" fill="currentColor" stroke="none" opacity={fontWeightPreset === 'bold' ? 1 : 0.25} />
+		</svg>
+		<span class="label">Weight · {fontWeightPreset}</span>
+	</button>
+
+	<!-- Color Theme -->
+	<button
+		class="ctl-item"
+		type="button"
+		onclick={() => (colorTheme = nextInCycle(COLOR_THEMES, colorTheme))}
+		aria-label={`Color theme: ${colorTheme}`}
+	>
+		<span class="swatch" class:dynamic={colorTheme === 'dynamic'} aria-hidden="true"></span>
+		<span class="label">Color · {colorTheme}</span>
+	</button>
+
+	<!-- Text Background: off / half-transparent / solid -->
+	<button
+		class="ctl-item"
+		class:on={backgroundPreset !== 'none'}
+		type="button"
+		onclick={() => (backgroundPreset = nextInCycle(BACKGROUND_PRESETS, backgroundPreset))}
+		aria-pressed={backgroundPreset !== 'none'}
+		aria-label={`Text background: ${BG_LABELS[backgroundPreset]}`}
+	>
+		<svg viewBox="0 0 20 20" aria-hidden="true">
+			{#if backgroundPreset === 'solid'}
+				<rect x="2.5" y="3.5" width="15" height="13" rx="3.6" fill="currentColor" />
+				<path d="M7 13.3 10 6.5l3 6.8M8.1 11h3.8" fill="none" stroke="#141414" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+			{:else if backgroundPreset === 'half'}
+				<rect x="2.5" y="3.5" width="15" height="13" rx="3.6" fill="currentColor" fill-opacity="0.32" stroke="currentColor" stroke-width="1.45" />
+				<path d="M7 13.3 10 6.5l3 6.8M8.1 11h3.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+			{:else}
+				<rect x="2.8" y="3.8" width="14.4" height="12.4" rx="3.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2.6 2.2" opacity="0.65" />
+				<path d="M7 13.3 10 6.5l3 6.8M8.1 11h3.8" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" />
+			{/if}
+		</svg>
+		<span class="label">Background · {BG_LABELS[backgroundPreset]}</span>
+	</button>
+
+	{#if showClose && place !== 'right'}
+		{@render closeButton()}
+	{/if}
 </div>
 
 <!-- lies over the lyric column; its edges are the drag handles -->
-<div class="width-guide" data-visible={open || forceVisible} style:width={`${width}%`} role="group" aria-label="Lyrics width">
+<div class="width-guide" data-visible={open || forceVisible} data-vpos={vpos} style:width={`${width}%`} role="group" aria-label="Lyrics width">
 	<div
 		class={`font-rail ${place === 'right' ? 'at-start' : 'at-end'}`}
 		class:sizing={!!sizing}
@@ -464,16 +560,16 @@
 		}}
 	>
 		<button class="size-btn" type="button" aria-label="Increase font size" title="Bigger text" onclick={() => onFontStep(1)}>
-			<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 13.5 5 3l4 10.5M2.5 10h5M12.5 3v5M10 5.5h5" /></svg>
+			<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12" /></svg>
 		</button>
 		<button class="size-grip" type="button" aria-label="Font size: drag up or down" title="Drag or scroll to resize" onpointerdown={startSize} onkeydown={sizeKey}>
-			<svg viewBox="0 0 16 16" aria-hidden="true">
-				<path class="scroll-arrow" d="m4 6 4-4 4 4" />
-				<path class="scroll-arrow scroll-arrow-down" d="m4 10 4 4 4-4" />
+			<svg viewBox="0 0 20 20" aria-hidden="true">
+				<path class="scroll-arrow" d="m6 7.5 4-4 4 4" />
+				<path class="scroll-arrow scroll-arrow-down" d="m6 12.5 4 4 4-4" />
 			</svg>
 		</button>
 		<button class="size-btn" type="button" aria-label="Decrease font size" title="Smaller text" onclick={() => onFontStep(-1)}>
-			<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 13.5 5 3l4 10.5M2.5 10h5M10 5.5h5" /></svg>
+			<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12" /></svg>
 		</button>
 	</div>
 	{#each place === 'left' ? ['end'] : place === 'right' ? ['start'] : ['start', 'end'] as side (side)}
@@ -521,9 +617,9 @@
 		height: calc(var(--dock-h) * 1.1);
 		padding: 0;
 		border-radius: 50%;
-		border: 1px solid rgba(255, 255, 255, 0.18);
-		background: rgba(17, 17, 17, 0.97);
-		color: rgba(255, 255, 255, 0.82);
+		border: 1px solid rgba(255, 255, 255, 0.16);
+		background: rgba(18, 18, 18, 0.94);
+		color: rgba(255, 255, 255, 0.84);
 		cursor: pointer;
 		font: inherit;
 		-webkit-tap-highlight-color: transparent;
@@ -537,8 +633,8 @@
 		opacity: 0.35;
 	}
 	.ctl-item:hover:not(:disabled) {
-		background: rgba(52, 52, 52, 0.99);
-		border-color: rgba(255, 255, 255, 0.3);
+		background: rgba(52, 52, 52, 0.98);
+		border-color: rgba(255, 255, 255, 0.32);
 		color: #fff;
 		transform: translateY(-1px);
 	}
@@ -554,19 +650,15 @@
 		cursor: default;
 	}
 	.ctl-item.on {
-		background: rgba(255, 255, 255, 0.18);
-		border-color: rgba(255, 255, 255, 0.5);
+		background: rgba(255, 255, 255, 0.16);
+		border-color: rgba(255, 255, 255, 0.45);
 		color: #fff;
 	}
 	.ctl-item svg {
 		display: block;
-		width: clamp(13px, 0.9vw, 16px);
-		height: clamp(13px, 0.9vw, 16px);
+		width: clamp(15px, 1.02vw, 18px);
+		height: clamp(15px, 1.02vw, 18px);
 		pointer-events: none;
-	}
-	.ctl-item svg.large {
-		width: clamp(16px, 1.15vw, 20px);
-		height: clamp(16px, 1.15vw, 20px);
 	}
 	.swatch {
 		width: 14px;
@@ -576,17 +668,12 @@
 		border: 3px solid var(--text-bg);
 		box-sizing: content-box;
 		scale: 0.85;
+		box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25);
 	}
 	.swatch.dynamic {
-		outline: 1px dashed var(--ink);
-		outline-offset: 1px;
-	}
-	.glyph {
-		font-size: clamp(11px, 0.8vw, 13px);
-		font-weight: 600;
-		line-height: 1;
-		letter-spacing: -0.02em;
-		pointer-events: none;
+		background: conic-gradient(from 45deg, #f472b6, #fbbf24, #34d399, #60a5fa, #a78bfa, #f472b6);
+		border-color: #141414;
+		box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.45);
 	}
 
 	.label {
@@ -608,6 +695,11 @@
 		transition:
 			opacity 0.15s,
 			transform 0.15s;
+	}
+	.lyric-control[data-vpos='top'] .label {
+		bottom: auto;
+		top: calc(100% + 10px);
+		transform: translateX(-50%) translateY(-4px);
 	}
 	.ctl-item:hover .label,
 	.ctl-item:focus-visible .label {
@@ -649,11 +741,11 @@
 	}
 	.lyric-control-close svg {
 		display: block;
-		width: clamp(16px, 1.05vw, 19px);
-		height: clamp(16px, 1.05vw, 19px);
+		width: clamp(16px, 1.08vw, 20px);
+		height: clamp(16px, 1.08vw, 20px);
 		fill: none;
 		stroke: currentColor;
-		stroke-width: 1.9;
+		stroke-width: 1.85;
 		stroke-linecap: round;
 		pointer-events: none;
 	}
@@ -680,6 +772,9 @@
 		opacity: 0;
 		transition: opacity 0.3s ease;
 	}
+	.width-guide[data-vpos='top'] .font-rail {
+		top: max(50%, calc(24% + 72px));
+	}
 	/* beside the dashed line, not on it */
 	.font-rail.at-end { right: -36px; }
 	.font-rail.at-start { left: -36px; }
@@ -695,7 +790,7 @@
 		border-radius: 6px;
 		background: none;
 		color: inherit;
-		opacity: 0.75;
+		opacity: 0.78;
 		cursor: pointer;
 		pointer-events: none;
 		transition: opacity 0.18s, scale 0.18s;
@@ -705,10 +800,10 @@
 	.font-rail button:active { scale: 0.95; }
 	.font-rail button:focus-visible { outline: 2px solid #fff; }
 	.font-rail .size-grip { cursor: ns-resize; touch-action: none; }
-	.font-rail .size-btn { position: relative; width: 16px; height: 16px; border-radius: 4px; }
+	.font-rail .size-btn { position: relative; width: 18px; height: 18px; border-radius: 4px; }
 	.font-rail .size-btn::after { content: ''; position: absolute; inset: -6px; } /* easier to hit */
-	.font-rail .size-btn svg { width: 11px; height: 11px; stroke-width: 1.8; }
-	.font-rail svg { width: 18px; height: 18px; overflow: visible; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+	.font-rail .size-btn svg { width: 13px; height: 13px; stroke-width: 1.9; }
+	.font-rail svg { width: 18px; height: 18px; overflow: visible; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 	.sizing .scroll-arrow { animation-play-state: paused; }
 	.scroll-arrow { animation: scroll-nudge 1.35s ease-in-out infinite; }
 	.scroll-arrow-down { animation-delay: 0.18s; }
@@ -746,7 +841,11 @@
 		background: repeating-linear-gradient(to top, rgba(255, 255, 255, 0.5) 0 5px, transparent 5px 10px);
 		mask-image: linear-gradient(to top, #000 15%, transparent);
 	}
+	.width-guide[data-vpos='top'] .edge::before {
+		mask-image: linear-gradient(to bottom, #000 15%, transparent);
+	}
 	.edge::after { top: calc(76% - 18px); width: 6px; height: 36px; background: rgba(235, 235, 235, 0.9); }
+	.width-guide[data-vpos='top'] .edge::after { top: calc(24% - 18px); }
 	.edge:focus-visible::after { outline: 2px solid #fff; outline-offset: 2px; }
 
 	@media (max-width: 640px) {
@@ -761,7 +860,8 @@
 	@media (prefers-reduced-motion: reduce) {
 		.ctl-item,
 		.label,
-		.font-rail {
+		.font-rail,
+		.lyric-control-close {
 			transition: none;
 		}
 		.scroll-arrow { animation: none; }

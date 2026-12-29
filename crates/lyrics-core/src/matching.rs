@@ -137,6 +137,7 @@ pub fn filter_lyrics_results(
     if results.is_empty() {
         return Vec::new();
     }
+    let title_only = search_artist.trim().is_empty();
     let artist_tokens: Vec<String> = search_artist
         .to_lowercase()
         .split(['&', ','])
@@ -149,6 +150,32 @@ pub fn filter_lyrics_results(
         .filter(|item| {
             if field(item, "instrumental").map(js::js_truthy).unwrap_or(false) {
                 return false;
+            }
+            if title_only {
+                let track_name = {
+                    let name = string_field(item, "trackName");
+                    if !name.is_empty() {
+                        name
+                    } else {
+                        let n = string_field(item, "name");
+                        if !n.is_empty() {
+                            n
+                        } else {
+                            string_field(item, "title")
+                        }
+                    }
+                };
+                if compute_title_match_score(search_title, &track_name) < 4.0 {
+                    return false;
+                }
+                let item_duration = duration_of(item);
+                if search_duration > 0.0
+                    && item_duration != 0.0
+                    && (item_duration - search_duration).abs() > 15.0
+                {
+                    return false;
+                }
+                return true;
             }
             let item_artist = string_field(item, "artistName").to_lowercase();
             if item_artist.is_empty() {
@@ -413,6 +440,20 @@ pub fn build_lyrics_data_from_candidate(item: &Value) -> Value {
         if let Some(value) = field(item, key) {
             object.insert("syncedLyrics".into(), value.clone());
             break;
+        }
+    }
+    for (target, keys) in [
+        ("albumName", ["albumName", "album"].as_slice()),
+        ("artistName", ["artistName", "artist"].as_slice()),
+    ] {
+        for key in keys {
+            if let Some(Value::String(text)) = field(item, key) {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    object.insert(target.into(), Value::String(trimmed.to_string()));
+                    break;
+                }
+            }
         }
     }
     crate::lrc::normalize_lyrics_data_for_cache(&Value::Object(object))

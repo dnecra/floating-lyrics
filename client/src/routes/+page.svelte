@@ -50,6 +50,19 @@
 		void tauriInvoke('close_lyric_control');
 	};
 
+	// 3-second startup greeting inside SongInfo on every page load.
+	const INTRO_MS = 3000;
+	let introActive = $state(true);
+
+	const timeGreeting = () => {
+		const hour = new Date().getHours();
+		if (hour >= 5 && hour < 12) return 'Good morning!';
+		if (hour >= 12 && hour < 17) return 'Good afternoon!';
+		if (hour >= 17 && hour < 21) return 'Good evening!';
+		return 'Good night!';
+	};
+	let introTitle = $state('Good morning!');
+
 	// Manual pause (tray toggle / console helpers) is kept strictly separate from
 	// playback-driven hiding so pausing/resuming a song never leaves the tray
 	// toggle stuck or fights user intent.
@@ -70,6 +83,10 @@
 	onMount(() => {
 		embedded = isTauriWebview();
 		document.documentElement.classList.toggle('embedded', embedded);
+		introTitle = timeGreeting();
+		const introTimer = setTimeout(() => {
+			introActive = false;
+		}, INTRO_MS);
 
 		// Console controls hide the complete page body without unmounting Svelte.
 		const body = document.body;
@@ -114,12 +131,21 @@
 			console.log(`Fancy animations: ${disabled ? 'OFF (fade preserved)' : 'ON'}`);
 			return disabled;
 		};
+		const toggleWordSync = (force?: boolean) => {
+			settings.karaoke = force ?? !settings.karaoke;
+			console.log(`Word sync: ${settings.karaoke ? 'ON' : 'OFF'}`);
+			return settings.karaoke;
+		};
 		const consoleVisuals = window as Window & {
 			toggleBlur?: typeof toggleBlur;
 			toggleFancy?: typeof toggleFancy;
+			toggleWordSync?: typeof toggleWordSync;
+			__isWordSyncEnabled?: () => boolean;
 		};
 		consoleVisuals.toggleBlur = toggleBlur;
 		consoleVisuals.toggleFancy = toggleFancy;
+		consoleVisuals.toggleWordSync = toggleWordSync;
+		consoleVisuals.__isWordSyncEnabled = () => settings.karaoke;
 
 		// Alt+Shift+F is the wrapper's "hand the mouse back" hold: keep the
 		// controls open while it is held. The wrapper polls the same combo (it
@@ -200,8 +226,11 @@
 			window.removeEventListener('blur', clearHold);
 			if (consoleVisuals.toggleBlur === toggleBlur) delete consoleVisuals.toggleBlur;
 			if (consoleVisuals.toggleFancy === toggleFancy) delete consoleVisuals.toggleFancy;
+			if (consoleVisuals.toggleWordSync === toggleWordSync) delete consoleVisuals.toggleWordSync;
+			delete consoleVisuals.__isWordSyncEnabled;
 			root.classList.remove('dev-no-blur', 'dev-no-fancy');
 			detachWheel();
+			clearTimeout(introTimer);
 			clearTimeout(unreachable);
 			disconnectServer();
 		};
@@ -212,10 +241,8 @@
 	const playing = $derived(!server.paused);
 
 	// Effective page visibility combines manual tray pause with live playback
-	// state. The body starts hidden (app.html) until the server reports its
-	// first playback state (or the unreachable timeout fires) so loading while
-	// idle never flashes. Disconnecting clears playback-driven hiding so an
-	// unreachable server never strands the window hidden.
+	// state. Pausing hides immediately with no artificial delay, and resuming
+	// reveals immediately so playing songs can never stay stuck hidden.
 	const playbackHidden = $derived(
 		server.status === 'open' && server.playbackKnown
 			? server.paused
@@ -223,7 +250,7 @@
 				? false
 				: !initialWaitTimedOut
 	);
-	const windowHidden = $derived(!holdControls && (manualHidden || playbackHidden));
+	const windowHidden = $derived(!holdControls && !introActive && (manualHidden || playbackHidden));
 
 	$effect(() => {
 		document.body.classList.toggle('lyrics-window-hidden', windowHidden);
@@ -247,14 +274,12 @@
 	// The controls and the song info share one slot at the bottom: while the
 	// controls are up, the song info steps aside.
 	let controlsOpen = $state(false);
-	// true once the card holds the current song: the lyrics wait for that
-	const songInfoReady = $derived(server.presented.songId === server.songId);
+	// true once the intro has finished and the card holds the current song: the lyrics wait for that
+	const songInfoReady = $derived(!introActive && server.presented.songId === server.songId);
 
 	const desktop = new MediaQuery('min-width: 768px');
 
 	const hasSubs = $derived(lines.some((line) => line.roma || line.tr));
-
-	const hasWords = $derived(lines.some((line) => line.words?.length));
 
 	// Persist settings, debounced: zoom and width change rapidly.
 	$effect(() => {
@@ -263,6 +288,7 @@
 		settings.fontFamily;
 		settings.backgroundPreset;
 		settings.position;
+		settings.verticalPosition;
 		settings.colorTheme;
 		settings.width;
 		settings.fontSize;
@@ -282,6 +308,7 @@
 <div
 	class="window"
 	data-pos={settings.position}
+	data-vpos={settings.verticalPosition}
 	data-bg={settings.backgroundPreset}
 	data-controls-open={controlsOpen || holdControls}
 	style:--z={settings.zoom}
@@ -294,9 +321,8 @@
 >
 	<DebugPanel />
 
-	<!-- keyed by song: the previous song's deck fades out while the new one waits, still unpainted,
-	     for its song info and position. LyricDeck freezes what the leaving deck shows.
-	     An each, not a key block: it keeps one deck per song id -->
+	<!-- keyed by song id: changing songs immediately fades out the old song's
+	     lyrics while the new deck prepares and enters with the settled card. -->
 	{#each [server.songId] as id (id)}
 		<div
 			class="deck"
@@ -304,6 +330,7 @@
 		>
 			<LyricDeck
 				live={id === server.songId}
+				hidden={windowHidden}
 				songInfoReady={songInfoReady}
 				positionReady={server.positionSettled}
 				desktop={desktop.current}
@@ -318,12 +345,18 @@
 				elapsed={server.elapsed}
 				zoom={settings.zoom}
 				place={settings.position}
+				vpos={settings.verticalPosition}
 				width={settings.width}
 			/>
 		</div>
 	{/each}
 
-		<SongInfo place={settings.position} away={controlsOpen} />
+		<SongInfo
+			place={settings.position}
+			vpos={settings.verticalPosition}
+			away={controlsOpen}
+			intro={introActive ? { title: introTitle, artist: 'Floating Lyrics', album: 'Press Alt+Shift+F to open lyric control' } : null}
+		/>
 
 		<LyricControl
 			bind:visible={controlsOpen}
@@ -331,9 +364,7 @@
 			showClose={lyricControlLatched}
 			{closeLyricControl}
 			{hasSubs}
-			{hasWords}
 			onFontStep={(steps) => settings.stepFont(steps)}
-			bind:karaoke={settings.karaoke}
 			bind:lyricAnimation={settings.lyricAnimation}
 			bind:lyricMode={settings.lyricMode}
 			bind:romanizationMode={settings.romanizationMode}
@@ -341,6 +372,7 @@
 			bind:fontFamily={settings.fontFamily}
 			bind:backgroundPreset={settings.backgroundPreset}
 			bind:place={settings.position}
+			bind:vpos={settings.verticalPosition}
 			bind:colorTheme={settings.colorTheme}
 			bind:width={settings.width}
 		/>

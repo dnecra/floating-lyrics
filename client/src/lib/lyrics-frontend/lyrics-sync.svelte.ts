@@ -181,7 +181,13 @@ export class LyricsSync {
 			this.#setFetchInfo({ ...EMPTY_FETCH_INFO, revision: this.fetchInfo.revision + 1 });
 			this.#awaitPosition();
 		}
-		const merged: SongData = { ...(changed ? {} : this.song), ...next, videoId };
+		const merged: SongData = {
+			...(changed ? {} : this.song),
+			...next,
+			videoId,
+			artist: (next.artist ?? '').trim() || (changed ? '' : (this.song?.artist ?? '')),
+			album: (next.album ?? '').trim() || (changed ? '' : (this.song?.album ?? ''))
+		};
 		this.song = merged;
 		this.#setDuration(Number(merged.songDuration) || 0);
 		this.#options.onSong?.(merged, changed);
@@ -273,9 +279,9 @@ export class LyricsSync {
 		const videoId = song.videoId?.trim() ?? '';
 		const artist = song.artist?.trim() ?? '';
 		const title = song.title?.trim() ?? '';
-		if (!videoId || !artist || !title) {
+		if (!videoId || !title) {
 			this.state = this.lines.length ? 'ready' : 'idle';
-			this.#options.onFetch?.('skipped: missing videoId, artist or title');
+			this.#options.onFetch?.('skipped: missing videoId or title');
 			return;
 		}
 		const key = JSON.stringify([videoId, artist, title, song.album ?? '', song.songDuration ?? 0]);
@@ -350,7 +356,7 @@ export class LyricsSync {
 		const videoId = song?.videoId?.trim() ?? '';
 		const artist = song?.artist?.trim() ?? '';
 		const title = song?.title?.trim() ?? '';
-		if (!song || !videoId || !artist || !title) return;
+		if (!song || !videoId || !title) return;
 		const total = this.fetchInfo.totalCandidates;
 		const offset =
 			total != null && total > 0 ? ((this.fetchInfo.candidateOffset ?? -1) + 1) % total : 0;
@@ -447,7 +453,30 @@ export class LyricsSync {
 		clearTimeout(this.#retryTimer);
 		this.#retryCount = 0;
 		this.#rawLyrics = data;
+		this.#enrichFromLyrics(data);
 		this.#applyLines(data);
+	}
+
+	/**
+	 * When the media player omitted `album` (e.g. YouTube Music PWA) or
+	 * `artist` (e.g. `ytm-rs`), fill them in from the matched lyrics metadata
+	 * so `SongInfo` still displays them without triggering a new song change.
+	 */
+	#enrichFromLyrics(data: unknown): void {
+		if (!this.song || !data || typeof data !== 'object') return;
+		const raw = data as Record<string, unknown>;
+		const str = (key: string) => (typeof raw[key] === 'string' ? (raw[key] as string).trim() : '');
+		const fallbackAlbum = str('albumName') || str('album');
+		const fallbackArtist = str('artistName') || str('artist');
+		const needAlbum = !(this.song.album ?? '').trim() && !!fallbackAlbum;
+		const needArtist = !(this.song.artist ?? '').trim() && !!fallbackArtist;
+		if (!needAlbum && !needArtist) return;
+		this.song = {
+			...this.song,
+			...(needAlbum ? { album: fallbackAlbum } : {}),
+			...(needArtist ? { artist: fallbackArtist } : {})
+		};
+		this.#options.onSong?.(this.song, false);
 	}
 
 	#applyLines(data: unknown): void {

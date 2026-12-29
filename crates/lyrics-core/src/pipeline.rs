@@ -504,7 +504,11 @@ impl Pipeline {
         title: &str,
         duration: f64,
     ) -> Vec<Value> {
-        let query = format!("{title} {artist}");
+        let query = if artist.trim().is_empty() {
+            title.to_string()
+        } else {
+            format!("{title} {artist}")
+        };
         let safe_query = [lrc_red_search_safe(title), lrc_red_search_safe(artist)]
             .into_iter()
             .filter(|part| !part.is_empty())
@@ -1098,6 +1102,137 @@ impl Pipeline {
             total_candidates: candidates.len(),
             error: None,
         }
+    }
+
+    /// Backfills `albumName` / `artistName` on an existing cached lyrics entry
+    /// when the media player omitted them (e.g. YouTube Music PWA omitting
+    /// `album` or `ytm-rs` omitting `artist`), then broadcasts `lyrics_updated`
+    /// so connected clients refine `SongInfo` in place without delaying playback.
+    pub async fn backfill_missing_metadata(
+        &self,
+        video_id: &str,
+        artist: &str,
+        title: &str,
+        duration: f64,
+        broadcast: &Broadcast,
+        options: &FetchOptions,
+    ) {
+        let cached = match self.lyrics_cache.memory_get(video_id) {
+            Some(entry) => Some(entry),
+            None => self.lyrics_cache.load(video_id).await,
+        };
+        let Some(entry) = cached else {
+            return;
+        };
+        let existing_data = entry.get("data").cloned().unwrap_or(Value::Null);
+        let Some(mut data_obj) = existing_data.as_object().cloned() else {
+            return;
+        };
+        let has_str = |obj: &Map<String, Value>, key: &str| {
+            obj.get(key)
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+        };
+        let need_album = !has_str(&data_obj, "albumName");
+        let need_artist = artist.trim().is_empty() && !has_str(&data_obj, "artistName");
+        if !need_album && !need_artist {
+            return;
+        }
+
+        let mut matched: Option<Value> = None;
+        if let Some(results) = self.lrclib.search(title, artist, "").await {
+            let filtered = filter_lyrics_results(&results, artist, title, duration);
+            matched = select_best_match(&filtered, duration);
+        }
+        if matched.is_none() {
+            let query = if artist.trim().is_empty() {
+                title.to_string()
+            } else {
+                format!("{title} {artist}")
+            };
+            if let Some(hits) = self.lrc_red.search(&query).await {
+                let mapped: Vec<Value> = hits
+                    .iter()
+                    .map(|hit| {
+                        json!({
+                            "provider": "lrc.red",
+                            "trackName": hit.get("title").cloned().unwrap_or(Value::Null),
+                            "artistName": hit.get("artist").cloned().unwrap_or(Value::Null),
+                            "albumName": hit.get("album").cloned().unwrap_or(Value::Null),
+                            "duration": hit.get("duration").cloned().unwrap_or(Value::Null),
+                        })
+                    })
+                    .collect();
+                let filtered = filter_lyrics_results(&mapped, artist, title, duration);
+                matched = select_best_match(&filtered, duration);
+            }
+        }
+        let Some(best) = matched else {
+            return;
+        };
+
+        let mut changed = false;
+        if need_album {
+            if let Some(album_name) = best
+                .get("albumName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                data_obj.insert("albumName".into(), Value::String(album_name.to_string()));
+                changed = true;
+            }
+        }
+        if need_artist {
+            if let Some(artist_name) = best
+                .get("artistName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                data_obj.insert("artistName".into(), Value::String(artist_name.to_string()));
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+
+        let updated_data = Value::Object(data_obj);
+        let provider = get_lyrics_provider(&[
+            Some(&entry.get("provider").cloned().unwrap_or(Value::Null)),
+            Some(&updated_data),
+        ]);
+        let matched_candidate = entry
+            .get("matchedCandidate")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let updated_entry = Arc::new(lyrics_cache_entry(
+            video_id,
+            &updated_data,
+            &provider,
+            matched_candidate.as_deref(),
+        ));
+        let _ = self
+            .lyrics_cache
+            .save(video_id, artist, title, updated_entry)
+            .await;
+
+        let mut response_data = self.attach_romanization(video_id, &updated_data).await;
+        response_data = self
+            .attach_translation_for_delivery(video_id, &response_data, options)
+            .await;
+        broadcast(json!({
+            "type": "lyrics_updated",
+            "data": {
+                "videoId": video_id,
+                "artist": artist,
+                "title": title,
+                "provider": provider,
+                "matchedCandidate": matched_candidate,
+                "lyrics": response_data,
+            }
+        }));
     }
 }
 

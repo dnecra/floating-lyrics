@@ -29,8 +29,9 @@ const NOTHING: Presented = { card: 0, songId: 0, title: '', artist: '', album: '
 
 const QUIET_MS = 450; // a new song is published once its metadata stopped changing for this long
 // Even a complete set of metadata can be half old: some players send the new title with the
-// previous artist or cover for a moment. Publishing that at once slides the card twice.
-const COMPLETE_QUIET_MS = 500;
+// previous artist or cover for a moment. The server already holds track switches for 600–750 ms,
+// so a brief quiet window here batches back-to-back updates without making skips feel sluggish.
+const COMPLETE_QUIET_MS = 120;
 // A skip in the middle of a song can report the new id while the title is still the old one, with
 // another artist, album or cover. That mix is held back, so the old song does not slide in again.
 const STALE_TITLE_MS = 1500;

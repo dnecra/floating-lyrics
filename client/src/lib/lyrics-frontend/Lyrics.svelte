@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { animate, motionValue, type AnimationPlaybackControls, type MotionValue } from 'motion';
 	import { onMount, untrack } from 'svelte';
-	import type { LyricMode, LyricAnimation, Line, Place, TimedWord } from './types';
+	import type { LyricMode, LyricAnimation, Line, Place, VerticalPlace, TimedWord } from './types';
 	import { isNote, words } from './words';
-	import { ahead, countdownDots, COUNTDOWN_MIN_BLANK_MS, BROWSE_REST_MS, REPLAY_MS } from './timing';
+	import { ahead, wordAhead, countdownDots, COUNTDOWN_MIN_BLANK_MS, BROWSE_REST_MS, REPLAY_MS } from './timing';
 	import { waveReach, waveScale } from './wave-plan';
 	import CountdownDots from './CountdownDots.svelte';
 
@@ -15,6 +15,7 @@
 		showTr: boolean;
 		zoom: number;
 		place: Place;
+		vpos?: VerticalPlace;
 		width: number; // percent of the stage
 		/** Playback position in seconds, for word-synced highlighting. */
 		elapsed?: number;
@@ -23,6 +24,8 @@
 		karaoke?: boolean;
 		lyricAnimation?: LyricAnimation;
 		lyricMode?: LyricMode;
+		/** True while the overlay page itself is hidden (paused / manual hide). */
+		hidden?: boolean;
 		/** Wait until the song metadata has completed its entrance before drawing lyrics. */
 		songInfoReady?: boolean;
 		/**
@@ -32,12 +35,13 @@
 		 */
 		positionReady?: boolean;
 	};
-	let { lines, active, playing = false, showRoma, showTr, zoom, place, width, elapsed = 0, cutoff = -1, karaoke = true, lyricAnimation = 'bounce', lyricMode = 'scroll', songInfoReady = true, positionReady = true }: Props = $props();
+	let { lines, active, playing = false, showRoma, showTr, zoom, place, vpos = 'bottom', width, elapsed = 0, cutoff = -1, karaoke = true, lyricAnimation = 'bounce', lyricMode = 'scroll', hidden = false, songInfoReady = true, positionReady = true }: Props = $props();
 
 	// Nothing is drawn, or even laid out, until the page says the first draw can be the real one.
 	const open = $derived(songInfoReady && positionReady);
 
 	const elapsedMs = $derived(elapsed * 1000);
+	const wordElapsedMs = $derived(wordAhead(elapsedMs));
 
 	// ── How the motion works ────────────────────────────────────────────────
 	// The browser lays the lines out in normal flow, so they can never overlap.
@@ -82,28 +86,46 @@
 
 	// word stagger: 55ms apart, squeezed on long lines so the last word never lags
 	const delay = (i: number, count: number, start = 80) => Math.round(start + i * Math.min(55, 600 / count));
-	// Word-synced chunks → display tokens: words keep their chunk timestamp,
-	// whitespace is rendered untouched so the text stays identical.
-	function timedTokens(chunks: TimedWord[]): { text: string; word: boolean; t: number }[] {
-		const tokens: { text: string; word: boolean; t: number }[] = [];
+	// Word-synced chunks → display tokens with continuous start..end intervals
+	// for smooth Apple-Music-style left-to-right fill.
+	function timedTokens(chunks: TimedWord[], nextLineMs?: number): { text: string; word: boolean; t: number; end: number }[] {
+		const tokens: { text: string; word: boolean; t: number; end: number }[] = [];
 		for (const chunk of chunks) {
 			for (const part of chunk.text.match(/\s+|[^\s]+/g) ?? []) {
-				tokens.push({ text: part, word: !/^\s+$/.test(part), t: chunk.t });
+				tokens.push({ text: part, word: !/^\s+$/.test(part), t: chunk.t, end: chunk.t });
+			}
+		}
+		for (let idx = 0; idx < tokens.length; idx++) {
+			const tok = tokens[idx];
+			if (!tok.word) continue;
+			let nextT: number | undefined;
+			for (let j = idx + 1; j < tokens.length; j++) {
+				if (tokens[j].word && tokens[j].t > tok.t) {
+					nextT = tokens[j].t;
+					break;
+				}
+			}
+			if (nextT !== undefined) {
+				tok.end = Math.max(tok.t + 120, Math.min(nextT, tok.t + 3500));
+			} else {
+				const est = Math.min(1200, Math.max(240, tok.text.length * 80));
+				const cap = nextLineMs && nextLineMs > tok.t + 120 ? Math.min(nextLineMs, tok.t + 3500) : tok.t + est;
+				tok.end = Math.max(tok.t + 120, Math.min(cap, tok.t + est * 1.5));
 			}
 		}
 		return tokens;
 	}
 	// Scripts written without spaces have no word to keep whole: they may wrap.
 	const LOOSE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u;
-	type Part = { text: string; t: number; k: number };
+	type Part = { text: string; t: number; end: number; k: number };
 	// Timed chunks with no space between them (syllables) are one word.
-	function joinWords(tokens: { text: string; word: boolean; t: number }[]): (Part[] | string)[] {
+	function joinWords(tokens: { text: string; word: boolean; t: number; end: number }[]): (Part[] | string)[] {
 		const out: (Part[] | string)[] = [];
-		tokens.forEach(({ text, word, t }, k) => {
+		tokens.forEach(({ text, word, t, end }, k) => {
 			const last = out.at(-1);
 			if (!word) out.push(text);
-			else if (Array.isArray(last) && !LOOSE.test(text)) last.push({ text, t, k });
-			else out.push([{ text, t, k }]);
+			else if (Array.isArray(last) && !LOOSE.test(text)) last.push({ text, t, end, k });
+			else out.push([{ text, t, end, k }]);
 		});
 		return out;
 	}
@@ -114,7 +136,7 @@
 	const calm = () => (reducedMotion ??= matchMedia('(prefers-reduced-motion: reduce)')).matches;
 	let devFancyDisabled = $state(false);
 	const fancyOff = () => devFancyDisabled;
-	const visuallyHidden = () => document.hidden || document.body.classList.contains('lyrics-window-hidden');
+	const visuallyHidden = () => hidden || document.hidden || document.body.classList.contains('lyrics-window-hidden');
 
 	// One spring value per line is the only thing that ever writes its position.
 	type Row = {
@@ -144,10 +166,29 @@
 	let enterTimer: ReturnType<typeof setTimeout> | undefined;
 	const current = $derived(active); // only changes when the line number does
 
-	// Karaoke lights only what has been sung. Lines scroll in early (SCROLL_LEAD_MS), so the
-	// line being sung can still be the one before the active line.
+	// Karaoke lights only what has been sung (advanced by a quarter of the active-line lead).
+	// Keep `voice` on the previous line until its last word finishes filling (or
+	// the active line starts) so it never blurs or darkens mid-word.
 	const synced = $derived(karaoke && lines.some((line) => line.words?.length));
-	const voice = $derived(elapsedMs < (lines[current]?.t ?? 0) ? current - 1 : current);
+	function lineWordEndMs(i: number): number {
+		const line = lines[i];
+		if (!line?.words?.length) return line?.t ?? 0;
+		const tokens = timedTokens(line.words, lines[i + 1]?.t);
+		let maxEnd = line.t;
+		for (let j = 0; j < tokens.length; j++) {
+			if (tokens[j].word && tokens[j].end > maxEnd) maxEnd = tokens[j].end;
+		}
+		return maxEnd;
+	}
+	const voice = $derived.by(() => {
+		if (!synced) return current;
+		if (current > 0 && lines[current - 1]?.words?.length) {
+			const prevEnd = lineWordEndMs(current - 1);
+			const nextStart = lines[current]?.t ?? Infinity;
+			if (wordElapsedMs < Math.min(prevEnd, nextStart)) return current - 1;
+		}
+		return wordElapsedMs < (lines[current]?.t ?? 0) ? current - 1 : current;
+	});
 
 	// Scroll mode: during a blank line the next line stays hidden until the countdown starts.
 	const holding = $derived(
@@ -191,15 +232,21 @@
 
 	let wasHidden = false;
 	function syncVisibility() {
-		const hidden = visuallyHidden();
-		if (hidden === wasHidden) return;
-		wasHidden = hidden;
+		const isHidden = visuallyHidden();
+		if (isHidden === wasHidden) return;
+		wasHidden = isHidden;
 		visibility();
-		if (!hidden) {
+		if (!isHidden) {
 			invalidateLayout();
 			layoutTick++;
 		}
 	}
+
+	$effect(() => {
+		void hidden;
+		if (!stage) return;
+		untrack(syncVisibility);
+	});
 
 	onMount(() => {
 		let alive = true;
@@ -240,6 +287,7 @@
 	let lastTops: number[] = [];
 	let lastBrowsing = false;
 	let lastPlace = untrack(() => place);
+	let lastVpos = untrack(() => vpos);
 	let drawnAt = 0;
 	let lastMode = untrack(() => lyricMode);
 
@@ -304,44 +352,60 @@
 		const at = (i: number) => els[Math.min(Math.max(i, 0), els.length - 1)];
 		const m = measure(els);
 		const idx = (i: number) => Math.min(Math.max(i, 0), els.length - 1);
+		const top = (i: number) => m.tops[idx(i)];
 		const bottom = (i: number) => m.tops[idx(i)] + m.heights[idx(i)];
 		const middle = (i: number) => m.tops[idx(i)] + m.heights[idx(i)] / 2;
 		// the bottom of the group when line `i` is in the middle of the three
 		const slot = (i: number) => {
 			const next = i + 1 < els.length ? at(i + 1) : null;
-			if (next) return bottom(i + 1);
-			return bottom(i) + m.lastMargin;
+			return next ? bottom(i + 1) : bottom(i);
 		};
-		// room under the group, so descenders and the feather never reach the edge of the box
-		// Single mode rests the active line itself on the bottom edge, in every position.
+		// room under/above the group, so descenders and the feather never reach the edge of the box
+		// Single mode rests the active line itself on the anchor edge, in every position.
 		const single = lyricMode === 'single';
 		const tail = m.tailFont * (single ? 0.25 : 0.6);
 		// before the first line, the first line waits at the focus
 		const focus = Math.max(index, 0);
-		const anchor = (single || hold ? bottom(focus) : slot(focus)) + tail;
-		let follow = view - anchor;
-		let ceil = view - tail - slot(0);
-		let floor = view - tail - slot(els.length - 1);
-		if (place === 'middle' && !single) {
-			// centred on the screen
-			const centre = window.innerHeight / 2 - m.stageTop;
-			follow = centre - middle(focus);
-			ceil = centre - middle(0);
-			floor = centre - middle(els.length - 1);
+		const groupBottom = single || hold ? bottom(focus) : slot(focus);
+		const anchor = groupBottom + tail;
+		let follow: number;
+		let ceil: number;
+		let floor: number;
+		if (vpos === 'top') {
+			// Lyrics hang directly under the top song-info bar. When the line
+			// above `focus` is hidden by blank-line cutoff (or `focus` itself is
+			// a mid-song/trailing blank note), anchor `focus` directly at `tail`
+			// so the gap matches bottom position identically.
+			const prevHidden = browsing === null && focus > 0 && (focus - 1 < cutoff || !!lines[focus]?.blank);
+			const leadIdx = single || hold || focus === 0 || prevHidden ? focus : focus - 1;
+			follow = tail - top(leadIdx);
+			ceil = tail - top(0);
+			floor = tail - top(els.length - 1);
+		} else {
+			follow = view - anchor;
+			ceil = view - tail - slot(0);
+			floor = view - tail - slot(els.length - 1);
+			if (place === 'middle' && !single) {
+				// centred on the screen
+				const centre = window.innerHeight / 2 - m.stageTop;
+				follow = centre - middle(focus);
+				ceil = centre - middle(0);
+				floor = centre - middle(els.length - 1);
+			}
 		}
 		const S = browsing === null ? follow : Math.min(ceil, Math.max(floor, browsing));
-		return { S, anchor, follow, floor, ceil, tail };
+		return { S, groupBottom, follow, floor, ceil, tail };
 	}
 
 	// The mask: solid over the active line, softening across the previous and next
 	// lines, and clear only beyond them. Measured from the resting layout, so browsing does not move it.
-	function feather(tops: number[], heights: number[], index: number, follow: number, anchor: number, tail: number, hold: boolean) {
+	function feather(tops: number[], heights: number[], index: number, follow: number, groupBottom: number, tail: number, hold: boolean) {
 		const i = Math.min(Math.max(index, 0), tops.length - 1);
 		const top = tops[i] + follow;
 		// a held blank has nothing under it: keep the mask solid there, so its rise is not cut
 		const end = top + heights[i] + (hold ? tail : 0);
 		const above = i > 0 ? tops[i] - tops[i - 1] : heights[i];
-		const last = Math.max(anchor - tail + follow, end);
+		const last = Math.max(groupBottom + follow, end);
 		stage.style.setProperty('--feather-tail', `${tail}px`);
 		stage.style.setProperty('--feather-a', `${top - above - tail}px`);
 		stage.style.setProperty('--feather-b', `${top}px`);
@@ -406,7 +470,7 @@
 			fitDirty = false;
 			fit(els);
 		}
-		const { S, anchor, follow, tail } = layout(els, index, view, browsing, holding && browsing === null);
+		const { S, groupBottom, follow, tail } = layout(els, index, view, browsing, holding && browsing === null);
 		const focus = Math.max(index, 0);
 		const shown = (i: number) => {
 			const around = lyricMode === 'single' ? 0 : 1; // lines shown each side of the active one
@@ -415,11 +479,21 @@
 		// read everything first, then write, so the browser lays out once
 		const { tops, heights, stageTop } = measure(els);
 
-		// for zoom to scale around: the screen's centre, or the bottom of the kept lines
-		drawnAt = place === 'middle' && lyricMode !== 'single' ? window.innerHeight / 2 - stageTop : anchor - tail + follow;
+		// for zoom to scale around: top of the active line in top mode, screen centre, or bottom of kept lines
+		drawnAt =
+			vpos === 'top'
+				? tops[Math.min(focus, tops.length - 1)] + follow
+				: place === 'middle' && lyricMode !== 'single'
+					? window.innerHeight / 2 - stageTop
+					: groupBottom + follow;
 		const hold = holding && browsing === null;
-		feather(tops, heights, index, follow, anchor, tail, hold);
-		const relaid = !same(tops, lastTops) || view !== lastView || place !== lastPlace || lyricMode !== lastMode;
+		feather(tops, heights, index, follow, groupBottom, tail, hold);
+		const relaid =
+			!same(tops, lastTops) ||
+			view !== lastView ||
+			place !== lastPlace ||
+			vpos !== lastVpos ||
+			lyricMode !== lastMode;
 		let regionTop = Infinity;
 		let regionBottom = -Infinity;
 		const moved = S !== lastS;
@@ -494,7 +568,7 @@
 				row.y.jump(S + gap);
 				if (Math.abs(gap) > 0.5) glide(row, S, SPRING.browse);
 			} else if (entrance) {
-				row.y.jump(S + ENTER);
+				row.y.jump(S + (vpos === 'top' ? -ENTER : ENTER));
 				glide(row, S, { duration: ENTER_TIME, ease: ENTER_EASE }, entering(i));
 			} else {
 				// the ripple: a line already moving just retargets, so it never stops and waits again
@@ -548,11 +622,12 @@
 		lastTops = tops;
 		lastBrowsing = browsing !== null;
 		lastPlace = place;
+		lastVpos = vpos;
 		lastMode = lyricMode;
 	}
 
 	$effect(() => {
-		void zoom; void showRoma; void showTr; void width; void lyricMode; void place;
+		void zoom; void showRoma; void showTr; void width; void lyricMode; void place; void vpos;
 		invalidateLayout();
 	});
 
@@ -561,15 +636,18 @@
 		void lines;
 		void layoutTick;
 		void fancyOff();
+		void hidden;
 		void zoom;
 		void showRoma;
 		void showTr;
 		void place;
+		void vpos;
 		void lyricMode;
 		void holding;
+		void cutoff;
 		const index = active;
 		const browsing = manual;
-		if (!ready || !open) return;
+		if (!ready || !open || hidden) return;
 		untrack(() => run(index, browsing));
 	});
 
@@ -650,7 +728,7 @@
 			go.cancel();
 			const from = poses[n];
 			if (from === null) return; // not started yet: still at rest, nothing to undo
-			const to = glow ? { opacity: '0' } : { transform: 'translateY(0px)' };
+			const to = glow ? { opacity: '0' } : { transform: 'translateY(0px) scale(1) rotate(0deg)' };
 			if (glow ? Number(from) < 0.01 : from === 'none') return;
 			// plain WAAPI: it blends a mid-wave matrix into rest, and leaves no inline style behind
 			const animation = el.animate([glow ? { opacity: from } : { transform: from }, to], { duration: SETTLE * 1000, easing: 'ease-out' });
@@ -660,20 +738,68 @@
 	}
 
 	// every style starts and ends at rest. `k` (0..1) shrinks how far a squeezed wave reaches.
-	const rise = (em: number) => (k: number) => ['translateY(0em)', `translateY(${-em * k}em)`, 'translateY(0em)'];
-	const WAVES = {
-		bounce: { frames: rise(0.4), duration: 1.2, times: [0, 0.35, 1], ease: [[0.3, 0.5, 0.3, 1], [0.4, 0, 0.15, 1]] as [number, number, number, number][] }
+	type WaveSpec = {
+		frames: (k: number) => string[];
+		duration: number;
+		times: number[];
+		ease: [number, number, number, number][];
+	};
+	const WAVES: Record<Exclude<LyricAnimation, 'none'>, WaveSpec> = {
+		bounce: {
+			frames: (k) => ['translateY(0em)', `translateY(${-0.4 * k}em)`, 'translateY(0em)'],
+			duration: 1.2,
+			times: [0, 0.35, 1],
+			ease: [[0.3, 0.5, 0.3, 1], [0.4, 0, 0.15, 1]]
+		},
+		float: {
+			frames: (k) => [
+				'translateY(0em) scale(1)',
+				`translateY(${-0.22 * k}em) scale(${1 + 0.045 * k})`,
+				`translateY(${-0.06 * k}em) scale(${1 + 0.015 * k})`,
+				'translateY(0em) scale(1)'
+			],
+			duration: 1.55,
+			times: [0, 0.42, 0.72, 1],
+			ease: [[0.22, 1, 0.36, 1], [0.45, 0, 0.55, 1], [0.4, 0, 0.2, 1]]
+		},
+		wave: {
+			frames: (k) => [
+				'translateY(0em) rotate(0deg) scale(1)',
+				`translateY(${-0.3 * k}em) rotate(${-3.2 * k}deg) scale(${1 + 0.07 * k})`,
+				`translateY(${0.04 * k}em) rotate(${1.4 * k}deg) scale(${1 - 0.015 * k})`,
+				'translateY(0em) rotate(0deg) scale(1)'
+			],
+			duration: 1.25,
+			times: [0, 0.32, 0.68, 1],
+			ease: [[0.25, 0.8, 0.3, 1], [0.42, 0, 0.38, 1], [0.35, 0, 0.2, 1]]
+		},
+		elastic: {
+			frames: (k) => [
+				'translateY(0em) scale(1, 1)',
+				`translateY(${-0.18 * k}em) scale(${1 + 0.13 * k}, ${1 - 0.1 * k})`,
+				`translateY(${-0.08 * k}em) scale(${1 - 0.05 * k}, ${1 + 0.08 * k})`,
+				'translateY(0em) scale(1, 1)'
+			],
+			duration: 1.15,
+			times: [0, 0.3, 0.65, 1],
+			ease: [[0.22, 1, 0.36, 1], [0.38, 0, 0.32, 1], [0.3, 0, 0.2, 1]]
+		}
 	};
 	// When the clock is corrected the active line can step back a line and forward again. That is
-	// the same line coming back, not a new one: it must not bounce a second time.
+	// the same line coming back, not a new one: it must not replay its wave a second time.
 	const played = new WeakMap<HTMLElement, { at: number; kind: LyricAnimation }>();
+	// Line-level staggered wave across all lines (both line-synced and word-synced).
+	// Animates `transform` on `.word` independently of Apple Music's `--fill` /
+	// `--fill-glow` on `.word-fill`, so the two never race or contend.
 	$effect(() => {
 		void fancyOff();
-		if (fancyOff() || lyricAnimation !== 'bounce') {
+		if (fancyOff() || lyricAnimation === 'none') {
 			[...waves.keys()].forEach(settle);
 			return;
 		}
-		const { frames, duration, times, ease } = WAVES.bounce;
+		const spec = WAVES[lyricAnimation];
+		if (!spec) return;
+		const { frames, duration, times, ease } = spec;
 		const row = rows()[current];
 		if (!row || calm() || visuallyHidden()) return;
 		[...waves.keys()].forEach(settle); // the previous line's, and this one's if it is activated again within its own wave
@@ -693,24 +819,113 @@
 		const scale = waveScale(full, room);
 		if (!scale) return;
 		const pose = frames(waveReach(scale));
+		const glowFrames = times.length === 4 ? [0, 1, 0.45, 0] : [0, 1, 0];
 
 		const start = performance.now();
 		played.set(row, { at: start, kind: lyricAnimation });
 		const running = els.flatMap((word) => {
 			const delay = (Number(word.dataset.delay) / 1000) * scale;
-			const glow = word.querySelector<HTMLElement>('.glow');
+			// Word-synced words drive `.glow` from their vocal timestamps below so
+			// the glow always respects word sync instead of firing early on stagger.
+			const glow = word.classList.contains('synced-word') ? null : word.querySelector<HTMLElement>('.glow');
 			const at = start + delay * 1000;
 			// a transform string (not `y`) keeps this independent of anything else moving the word
 			const bounce = animate(word, { transform: pose }, { duration: duration * scale, delay, times, ease });
 			if (!glow) return [{ go: bounce, at, el: word, glow: false }];
 			return [
 				{ go: bounce, at, el: word, glow: false },
-				{ go: animate(glow, { opacity: [0, 1, 0] }, { duration: duration * scale, delay, times, ease }), at, el: glow, glow: true }
+				{ go: animate(glow, { opacity: glowFrames }, { duration: duration * scale, delay, times, ease }), at, el: glow, glow: true }
 			];
 		});
 		waves.set(row, running);
 	});
 	$effect(() => () => { waves.forEach((list) => list.forEach(({ go }) => go.cancel())); settling.forEach(a => a.cancel()); });
+
+	// ── Apple-Music-style smooth left-to-right word sync fill ──────────────
+	// Drives `--fill` (0..1) and `--fill-glow` on `.word-fill` at 60 fps on the
+	// active vocal line (advanced by WORD_SYNC_LEAD_MS = SCROLL_LEAD_MS / 4).
+	// Keeps `--lift` at 0 whenever a staggered wave preset is active so CSS
+	// `translate` never fights the line-level WAAPI `transform` wave.
+	$effect(() => {
+		const isSynced = synced;
+		const v = voice;
+		const baseWordMs = wordElapsedMs;
+		const isPlaying = playing;
+		const animKind = lyricAnimation;
+		const noFancy = fancyOff();
+		void lines;
+		void layoutTick;
+		void hidden;
+		if (!isSynced || !region) return;
+
+		const allRows = rows();
+		for (let i = 0; i < allRows.length; i++) {
+			if (i === v) continue;
+			const targetFill = i < v ? '1' : '0';
+			const wordsInRow = allRows[i].querySelectorAll<HTMLElement>('.synced-word');
+			for (let j = 0; j < wordsInRow.length; j++) {
+				const w = wordsInRow[j];
+				if (w.style.getPropertyValue('--fill') !== targetFill) {
+					w.style.setProperty('--fill', targetFill);
+					w.style.setProperty('--lift', '0');
+					w.style.setProperty('--fill-glow', '0');
+				}
+				const g = w.querySelector<HTMLElement>('.glow');
+				if (g && g.style.opacity && g.style.opacity !== '0') g.style.opacity = '0';
+			}
+		}
+
+		const activeRow = allRows[v];
+		if (!activeRow || visuallyHidden()) return;
+		const timedWords = [...activeRow.querySelectorAll<HTMLElement>('.synced-word')].map((el) => ({
+			el,
+			glowEl: el.querySelector<HTMLElement>('.glow'),
+			start: Number(el.dataset.start) || 0,
+			end: Number(el.dataset.end) || 0
+		}));
+		if (!timedWords.length) return;
+		const rowEndMs = timedWords.reduce((m, w) => Math.max(m, w.end), 0);
+		const allowGlow = !noFancy && !calm();
+		// Only apply subtle word-sync `--lift` when no staggered wave preset owns `.word` motion.
+		const useLift = animKind === 'none' && allowGlow;
+
+		const paintAt = (posMs: number) => {
+			// Keep the finishing line crisp & unblurred until its final word finishes filling.
+			const stillSinging = posMs < rowEndMs;
+			activeRow.classList.toggle('singing', stillSinging);
+			if (v !== current) {
+				activeRow.classList.toggle('unlit', !stillSinging);
+			}
+			for (let j = 0; j < timedWords.length; j++) {
+				const { el, glowEl, start, end } = timedWords[j];
+				const span = Math.max(1, end - start);
+				const p = posMs <= start ? 0 : posMs >= end ? 1 : (posMs - start) / span;
+				const lift = !useLift || p <= 0 ? 0 : p >= 1 ? 0.35 : Math.sin(p * Math.PI) * 0.85 + p * 0.35;
+				const glowEnd = Math.max(end, start + 240) + 160;
+				const glow =
+					allowGlow && posMs > start && posMs < glowEnd
+						? Math.sin(((posMs - start) / (glowEnd - start)) * Math.PI)
+						: 0;
+				el.style.setProperty('--fill', p.toFixed(4));
+				el.style.setProperty('--lift', lift.toFixed(3));
+				el.style.setProperty('--fill-glow', glow.toFixed(3));
+				if (glowEl) glowEl.style.opacity = glow > 0.005 ? glow.toFixed(3) : '0';
+			}
+		};
+
+		paintAt(baseWordMs);
+		if (!isPlaying) return;
+		const startedAt = performance.now();
+		let frame = 0;
+		const tick = (now: number) => {
+			if (visuallyHidden()) return;
+			const posMs = baseWordMs + Math.min(now - startedAt, 1500);
+			paintAt(posMs);
+			frame = requestAnimationFrame(tick);
+		};
+		frame = requestAnimationFrame(tick);
+		return () => cancelAnimationFrame(frame);
+	});
 
 	// romaji and translation rows grow and shrink in place instead of popping in
 	// (`transition:` always reports "both", so this is wired up as separate in: and out:)
@@ -769,11 +984,13 @@
 
 	$effect(() => {
 		void place;
+		void vpos;
 		void lyricMode;
 		untrack(release);
 	});
 	$effect(() => {
 		void place;
+		void vpos;
 		void lyricMode;
 		if (calm() || visuallyHidden()) {
 			stageFadeRun?.stop();
@@ -834,7 +1051,7 @@
 	{#each list as word, w (w)}<span class="word" class:note={isNote(word.text)} class:loose={LOOSE.test(word.text)} data-delay={delay(w, list.length, start)}>{word.text}{#if on}<span class="glow" aria-hidden="true">{word.text}</span>{/if}</span>{word.space ? ' ' : ''}{/each}
 {/snippet}
 
-{#snippet chunk(part: Part, i: number, lit: boolean, count: number, romanized: boolean)}<span class="word" class:unsung={i === voice && elapsedMs < part.t} class:note={isNote(part.text)} class:loose={LOOSE.test(part.text)} data-delay={delay(part.k, count, romanized ? 80 + ROW : 80)}>{part.text}{#if lit}<span class="glow" aria-hidden="true">{part.text}</span>{/if}</span>{/snippet}
+{#snippet chunk(part: Part, i: number, lit: boolean, count: number, romanized: boolean)}<span class="word synced-word" class:note={isNote(part.text)} class:loose={LOOSE.test(part.text)} data-start={part.t} data-end={part.end} data-delay={delay(part.k, count, romanized ? 80 + ROW : 80)} style:--fill={i < voice ? 1 : 0}><span class="word-fill">{part.text}</span>{#if lit}<span class="glow" aria-hidden="true">{part.text}</span>{/if}</span>{/snippet}
 
 <svelte:document onvisibilitychange={syncVisibility} />
 <svelte:window onpointermove={pointermove} onpointerup={pointerend} onpointercancel={pointerend} />
@@ -851,17 +1068,17 @@
 >
 	<div class="lyric-region" bind:this={region}>
 				{#each lines as line, i (i)}
-					{@const lit = i === current || i === before}
+					{@const lit = i === current || i === before || (synced && i === voice)}
 					{@const text = line.text?.trim() ? line.text : (line.words?.map((w) => w.text).join('') ?? '')}
 					{@const rest = !!line.blank}
 					{@const romanized = !rest && showRoma && !!line.roma}
-					<div class="line" class:unlit={synced && i !== voice} class:romanized class:past-blank={manual === null && i < cutoff} class:spent={rest && lyricMode === 'scroll' && manual === null && i < current - 1}>
+					<div class="line" class:blank={rest} class:singing={synced && i === voice} class:unlit={synced && i !== voice} class:romanized class:past-blank={manual === null && i < cutoff} class:spent={rest && lyricMode === 'scroll' && manual === null && i < current - 1}>
 							{#if romanized}
 								<p class="sub roma" in:reveal={{ open: true }} out:reveal={{ open: false }}>{@render boxes(line.roma ?? '', 80, lit)}</p>
 							{/if}
 							<p class="text">
 								{#if rest}
-									{@const counts = lyricMode === 'scroll' && !!lines[i + 1] && lines[i + 1].t - line.t > COUNTDOWN_MIN_BLANK_MS}
+									{@const counts = lyricMode === 'scroll' && !!lines[i + 1] && lines[i + 1].t - line.t >= COUNTDOWN_MIN_BLANK_MS}
 									<!-- the active blank shows the countdown; once the next line takes over it fades back
 									     to the note and stays for one more line change, so the new active line is not left at the top -->
 									{@const dots = counts && i === current ? countdownDots(lines[i + 1].t, elapsedMs) : 0}
@@ -872,7 +1089,7 @@
 										{/if}
 									</span>
 								{:else if karaoke && line.words?.length}
-									{@const timed = timedTokens(line.words)}
+									{@const timed = timedTokens(line.words, lines[i + 1]?.t)}
 									{#each joinWords(timed) as group, g (g)}{#if typeof group === 'string'}{group}{:else if group.length > 1}<span class="joined">{#each group as part (part.k)}{@render chunk(part, i, lit, timed.length, romanized)}{/each}</span>{:else}{@render chunk(group[0], i, lit, timed.length, romanized)}{/if}{/each}
 								{:else}
 									{@render boxes(text, romanized ? 80 + ROW : 80, lit)}

@@ -64,7 +64,7 @@ pub fn swap_lyrics_candidate(base_url: &str) -> Result<String, String> {
         .get("songDuration")
         .and_then(Value::as_f64)
         .unwrap_or_default();
-    if video_id.is_empty() || artist.is_empty() || title.is_empty() {
+    if video_id.is_empty() || title.is_empty() {
         return Err("no song is playing".into());
     }
 

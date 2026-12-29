@@ -146,10 +146,10 @@ async fn api_lyrics<S: LyricsHost + Clone>(State(state): State<S>, uri: Uri) -> 
     let duration = js_parse_float(param(&params, "duration").unwrap_or("0"));
     let excluded = requested_excluded_languages(&params, &state);
 
-    if video_id.is_empty() || artist.is_empty() || title.is_empty() {
+    if video_id.is_empty() || title.is_empty() {
         return json_response(
             StatusCode::BAD_REQUEST,
-            json!({"error": "Missing required parameters: videoId, artist, title"}),
+            json!({"error": "Missing required parameters: videoId, title"}),
         );
     }
     if state.music_eligible(&video_id) == Some(false) {
@@ -164,6 +164,13 @@ async fn api_lyrics<S: LyricsHost + Clone>(State(state): State<S>, uri: Uri) -> 
     let options = FetchOptions {
         excluded_languages: excluded,
     };
+    let backfill_pipeline = Arc::clone(&pipeline);
+    let backfill_broadcast = Arc::clone(&broadcast);
+    let backfill_options = options.clone();
+    let backfill_video_id = video_id.clone();
+    let backfill_artist = artist.clone();
+    let backfill_title = title.clone();
+    let backfill_album = album.clone();
     // Detached from the connection: a client disconnect must not abort the
     // fetch, the cache write or the lyrics_updated broadcast (Node behaviour).
     let handle = tokio::spawn(async move {
@@ -181,6 +188,35 @@ async fn api_lyrics<S: LyricsHost + Clone>(State(state): State<S>, uri: Uri) -> 
     });
     match handle.await {
         Ok(result) => {
+            if result.success
+                && result.cached
+                && (backfill_album.trim().is_empty() || backfill_artist.trim().is_empty())
+            {
+                let has_str = |key: &str| {
+                    result
+                        .data
+                        .as_ref()
+                        .and_then(|d| d.get(key))
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty())
+                };
+                let missing_album = backfill_album.trim().is_empty() && !has_str("albumName");
+                let missing_artist = backfill_artist.trim().is_empty() && !has_str("artistName");
+                if missing_album || missing_artist {
+                    tokio::spawn(async move {
+                        backfill_pipeline
+                            .backfill_missing_metadata(
+                                &backfill_video_id,
+                                &backfill_artist,
+                                &backfill_title,
+                                duration,
+                                &backfill_broadcast,
+                                &backfill_options,
+                            )
+                            .await;
+                    });
+                }
+            }
             let status = if result.success {
                 StatusCode::OK
             } else {
@@ -215,10 +251,10 @@ async fn api_lyrics_candidate<S: LyricsHost + Clone>(State(state): State<S>, uri
     };
     let excluded = requested_excluded_languages(&params, &state);
 
-    if video_id.is_empty() || artist.is_empty() || title.is_empty() {
+    if video_id.is_empty() || title.is_empty() {
         return json_response(
             StatusCode::BAD_REQUEST,
-            json!({"error": "Missing required parameters: videoId, artist, title"}),
+            json!({"error": "Missing required parameters: videoId, title"}),
         );
     }
     if state.music_eligible(&video_id) == Some(false) {

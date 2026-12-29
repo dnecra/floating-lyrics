@@ -30,10 +30,9 @@ use windows::Media::MediaPlaybackType as WinMediaPlaybackType;
 use windows::Storage::Streams::{DataReader, IInputStream, IRandomAccessStreamReference};
 
 use crate::{
-    cover_aspect_ratio, detect_mime, is_active_status, is_browser_session,
-    is_definitely_not_music, is_music_eligible_session, now_ms, prefer_previous_session,
-    select_best_session, MediaPlaybackType, MediaSource, PlaybackStatus, SessionSnapshot,
-    SmtcPayload, STALE_PLAYING_MS,
+    cover_aspect_ratio, detect_mime, effective_artist, is_active_status, is_browser_session,
+    is_music_eligible_session, now_ms, prefer_previous_session, select_best_session,
+    MediaPlaybackType, MediaSource, PlaybackStatus, SessionSnapshot, SmtcPayload, STALE_PLAYING_MS,
 };
 
 // ---------------------------------------------------------------------------
@@ -552,7 +551,7 @@ fn poll_once(
     let snapshot = &captured.snapshot;
 
     let title = snapshot.title.trim().to_string();
-    let artist = snapshot.artist.trim().to_string();
+    let artist = effective_artist(&snapshot.artist, &snapshot.album_artist).to_string();
     let album = snapshot.album.trim().to_string();
     let source_app = snapshot.source_app.trim().to_string();
     let video_id = stable_video_id(&title, &artist, &album, &source_app);
@@ -580,9 +579,6 @@ fn poll_once(
     } else {
         cover_cache.get(&video_id).cloned()
     };
-    // Never abort the poll if Windows SMTC fails to stream the thumbnail on a
-    // pause/resume or track change: fall back to the cached cover so playback
-    // state transitions still reach clients.
     let live_image = read_thumbnail_data_url(captured.thumbnail.as_ref(), image_cache)
         .ok()
         .flatten();
@@ -594,16 +590,9 @@ fn poll_once(
         None => cached_image,
     };
 
-    // Hysteresis (`prefer_previous_session`) can intentionally keep a
-    // previously-eligible music session across a transient read glitch (e.g.
-    // unreadable thumbnail on resume). Mark it eligible unless it is definitely
-    // non-music so downstream `SongState` does not drop the resume update.
-    let is_music_eligible =
-        is_music_eligible_session(snapshot) || !is_definitely_not_music(snapshot);
-
     let payload = SmtcPayload {
         has_session: true,
-        is_music_eligible,
+        is_music_eligible: is_music_eligible_session(snapshot),
         video_id: Some(video_id),
         title: Some(title),
         artist: Some(artist),
@@ -629,11 +618,7 @@ fn poll_once(
 fn capture_session(session: &GlobalSystemMediaTransportControlsSession) -> Option<CapturedSession> {
     let playback = session.GetPlaybackInfo().ok()?;
     let timeline = session.GetTimelineProperties().ok()?;
-    let media_op = session.TryGetMediaPropertiesAsync().ok()?;
-    if !wait_until_complete(|| media_op.Status(), Duration::from_millis(1000)) {
-        return None;
-    }
-    let media = media_op.GetResults().ok()?;
+    let media = session.TryGetMediaPropertiesAsync().ok()?.get().ok()?;
 
     let playback_status = playback
         .PlaybackStatus()
@@ -810,11 +795,8 @@ fn read_thumbnail_data_url(
     let operation = thumbnail
         .OpenReadAsync()
         .map_err(|error| format!("Thumbnail open failed: {error}"))?;
-    if !wait_until_complete(|| operation.Status(), Duration::from_millis(500)) {
-        return Err("Thumbnail open timed out".to_string());
-    }
     let stream = operation
-        .GetResults()
+        .get()
         .map_err(|error| format!("Thumbnail open failed: {error}"))?;
     let size = stream
         .Size()
@@ -831,12 +813,8 @@ fn read_thumbnail_data_url(
     let load = reader
         .LoadAsync(size.min(u32::MAX as u64) as u32)
         .map_err(|error| format!("Thumbnail read failed: {error}"))?;
-    if !wait_until_complete(|| load.Status(), Duration::from_millis(1000)) {
-        let _ = reader.Close();
-        return Err("Thumbnail read timed out".to_string());
-    }
     let loaded = load
-        .GetResults()
+        .get()
         .map_err(|error| format!("Thumbnail read failed: {error}"))?;
     let mut buffer = vec![0u8; loaded as usize];
     let result = reader
@@ -856,10 +834,9 @@ fn read_thumbnail_data_url(
     Ok(Some(data_url))
 }
 
-/// Reads up to 64 KiB of the thumbnail header (enough for PNG/GIF/WebP and
-/// JPEGs whose SOF marker follows EXIF/DQT metadata) with bounded timeouts.
+/// Reads only the first 64 bytes (enough for PNG/JPEG/GIF/WebP headers) with
+/// the C# helper's 500 ms open / 200 ms load caps.
 fn read_thumbnail_aspect_ratio(thumbnail: &IRandomAccessStreamReference) -> Option<f64> {
-    const MAX_HEADER_BYTES: u64 = 65_536;
     let operation = thumbnail.OpenReadAsync().ok()?;
     if !wait_until_complete(|| operation.Status(), Duration::from_millis(500)) {
         return None;
@@ -869,7 +846,7 @@ fn read_thumbnail_aspect_ratio(thumbnail: &IRandomAccessStreamReference) -> Opti
     if size == 0 {
         return None;
     }
-    let header_size = size.min(MAX_HEADER_BYTES) as u32;
+    let header_size = size.min(64) as u32;
 
     let input: IInputStream = stream.cast().ok()?;
     let reader = DataReader::CreateDataReader(&input).ok()?;

@@ -197,7 +197,7 @@
       deckObserver.observe(win, {
         childList: true,
         attributes: true,
-        attributeFilter: ["data-pos", "style"],
+        attributeFilter: ["data-pos", "data-vpos", "style"],
       });
       observedWindow = win;
       observeResize(win);
@@ -242,7 +242,7 @@
       if (info) {
         infoAttrObserver.observe(info, {
           attributes: true,
-          attributeFilter: ["data-away", "data-changing", "data-pos"],
+          attributeFilter: ["data-away", "data-changing", "data-pos", "data-vpos"],
         });
         const loader = info.querySelector(".lyrics-loader");
         if (loader) {

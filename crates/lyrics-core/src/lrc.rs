@@ -309,6 +309,15 @@ pub fn normalize_lyrics_data_for_cache(data: &Value) -> Value {
         }
     }
 
+    for key in ["albumName", "artistName"] {
+        if let Some(Value::String(text)) = nested(data, key) {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                normalized.insert(key.into(), Value::String(trimmed.to_string()));
+            }
+        }
+    }
+
     Value::Object(normalized)
 }
 

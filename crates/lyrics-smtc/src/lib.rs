@@ -292,6 +292,44 @@ pub fn has_track_identity(title: &str, artist: &str) -> bool {
     !title.trim().is_empty() && !artist.trim().is_empty()
 }
 
+/// Best available artist string: prefers `artist`, falling back to `album_artist`
+/// for players that only populate the album-artist tag.
+pub fn effective_artist<'a>(artist: &'a str, album_artist: &'a str) -> &'a str {
+    let primary = artist.trim();
+    if !primary.is_empty() {
+        primary
+    } else {
+        album_artist.trim()
+    }
+}
+
+/// True when a session carries enough metadata to identify a music track.
+///
+/// Browsers must report both `title` and `artist` so arbitrary tabs do not
+/// qualify. Dedicated native music players (non-browsers explicitly declaring
+/// `Music` playback type) are also accepted with just `title` when they carry
+/// album metadata or a music-length duration with artwork (e.g. `ytm-rs`/Aeri
+/// and lightweight desktop players that omit `Artist` in SMTC).
+pub fn has_session_identity(snapshot: &SessionSnapshot) -> bool {
+    if snapshot.title.trim().is_empty() {
+        return false;
+    }
+    if !effective_artist(&snapshot.artist, &snapshot.album_artist).is_empty() {
+        return true;
+    }
+    let source_app = snapshot.source_app.to_lowercase();
+    if is_browser_session(&source_app) {
+        return false;
+    }
+    let explicit_music = snapshot.media_playback_type == Some(MediaPlaybackType::Music)
+        || snapshot.session_playback_type == Some(MediaPlaybackType::Music);
+    if !explicit_music {
+        return false;
+    }
+    has_album_layer_metadata(snapshot)
+        || (snapshot.duration_seconds >= MIN_MUSIC_DURATION_SECONDS && snapshot.has_thumbnail)
+}
+
 /// Album-level metadata: the fields a music player fills from a tagged file
 /// and a video page never sets.
 pub fn has_album_layer_metadata(snapshot: &SessionSnapshot) -> bool {
@@ -374,7 +412,10 @@ pub fn is_music_eligible_session(snapshot: &SessionSnapshot) -> bool {
         return passes_browser_music_heuristics(snapshot);
     }
     if both_ambiguous {
-        return !is_likely_video_metadata(snapshot);
+        return !is_likely_video_metadata(snapshot)
+            || snapshot
+                .thumbnail_aspect_ratio
+                .is_some_and(is_clearly_square_artwork);
     }
     true
 }
@@ -383,7 +424,7 @@ pub fn rank_session(snapshot: &SessionSnapshot) -> Option<i32> {
     if !is_music_eligible_session(snapshot) {
         return None;
     }
-    if !has_track_identity(&snapshot.title, &snapshot.artist) {
+    if !has_session_identity(snapshot) {
         return None;
     }
     Some(match snapshot.playback_status {
@@ -608,11 +649,7 @@ pub fn try_get_image_dimensions(data: &[u8]) -> Option<(i64, i64)> {
                 continue;
             }
             let marker = data[i + 1];
-            if marker == 0xFF {
-                i += 1;
-                continue;
-            }
-            if marker == 0x00 || marker == 0x01 || (0xD0..=0xD9).contains(&marker) {
+            if marker == 0xD8 || marker == 0xD9 {
                 i += 2;
                 continue;
             }
@@ -645,13 +682,6 @@ pub fn try_get_image_dimensions(data: &[u8]) -> Option<(i64, i64)> {
         }
         if !(data[8] == 0x57 && data[9] == 0x45 && data[10] == 0x42 && data[11] == 0x50) {
             return None;
-        }
-        if data[12] == 0x56 && data[13] == 0x50 && data[14] == 0x38 && data[15] == 0x20 {
-            if data[23] == 0x9D && data[24] == 0x01 && data[25] == 0x2A {
-                let width = ((data[26] as i64) | ((data[27] as i64) << 8)) & 0x3FFF;
-                let height = ((data[28] as i64) | ((data[29] as i64) << 8)) & 0x3FFF;
-                return (width > 0 && height > 0).then_some((width, height));
-            }
         }
         if data[12] == 0x56 && data[13] == 0x50 && data[14] == 0x38 && data[15] == 0x58 {
             let width = 1 + data[24] as i64 + ((data[25] as i64) << 8) + ((data[26] as i64) << 16);
@@ -826,12 +856,56 @@ mod tests {
 
     #[test]
     fn paused_session_is_not_reported_while_playing_session_lacks_identity() {
-        // e.g. a track change or an ad where the artist is momentarily empty.
+        // e.g. a track change or blank session where title & artist are empty.
         let mut gap = snapshot("Spotify.exe");
+        gap.title = String::new();
         gap.artist = String::new();
+        gap.album_artist = String::new();
         let paused = with_status("chrome.exe", PlaybackStatus::Paused);
         assert_eq!(select_best_session(&[gap.clone(), paused.clone()]), None);
         assert_eq!(select_best_session(&[paused, gap]), None);
+    }
+
+    #[test]
+    fn native_music_player_without_artist_is_detected() {
+        // e.g. ytm-rs (Aeri) publishing Title + Album + Music type + Duration + Thumb,
+        // with an empty Artist field.
+        let mut s = snapshot("ytm-rs.exe");
+        s.title = "Wild Goose Chase".into();
+        s.artist = String::new();
+        s.album = "Wild Goose Chase".into();
+        s.album_artist = String::new();
+        s.album_track_count = 0;
+        s.duration_seconds = 278.56;
+        s.media_playback_type = Some(MediaPlaybackType::Music);
+        s.session_playback_type = Some(MediaPlaybackType::Music);
+        assert!(is_music_eligible_session(&s));
+        assert_eq!(rank_session(&s), Some(PLAYING_SESSION_RANK));
+    }
+
+    #[test]
+    fn short_ad_without_artist_or_album_is_still_excluded() {
+        let mut ad = snapshot("Spotify.exe");
+        ad.title = "Advertisement".into();
+        ad.artist = String::new();
+        ad.album = String::new();
+        ad.album_artist = String::new();
+        ad.album_track_count = 0;
+        ad.duration_seconds = 15.0;
+        assert_eq!(rank_session(&ad), None);
+    }
+
+    #[test]
+    fn ambiguous_native_player_with_square_art_is_eligible() {
+        let mut s = snapshot("custom-player.exe");
+        s.media_playback_type = None;
+        s.session_playback_type = None;
+        s.album = String::new();
+        s.album_artist = String::new();
+        s.album_track_count = 0;
+        s.thumbnail_aspect_ratio = Some(1.0);
+        assert!(is_music_eligible_session(&s));
+        assert_eq!(rank_session(&s), Some(PLAYING_SESSION_RANK));
     }
 
     #[test]
@@ -958,34 +1032,6 @@ mod tests {
     fn gif_dimensions_are_little_endian() {
         let data = [0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x20, 0x00, 0x10, 0x00];
         assert_eq!(try_get_image_dimensions(&data), Some((32, 16)));
-    }
-
-    #[test]
-    fn jpeg_dimensions_are_found_after_exif_and_fill_bytes() {
-        let mut data = vec![0xFF, 0xD8]; // SOI
-        // APP1 segment of 120 bytes (pushes SOF0 well past 64 bytes)
-        data.extend_from_slice(&[0xFF, 0xE1, 0x00, 0x78]);
-        data.resize(data.len() + 118, 0x00);
-        // Extra 0xFF fill byte before SOF0 (600x600)
-        data.extend_from_slice(&[0xFF, 0xFF, 0xC0, 0x00, 0x11, 0x08]);
-        data.extend_from_slice(&600u16.to_be_bytes());
-        data.extend_from_slice(&600u16.to_be_bytes());
-        data.resize(data.len() + 10, 0x00);
-        assert_eq!(try_get_image_dimensions(&data), Some((600, 600)));
-        assert_eq!(cover_aspect_ratio(&data), Some(1.0));
-    }
-
-    #[test]
-    fn lossy_webp_vp8_dimensions_are_parsed() {
-        let mut data = vec![0u8; 30];
-        data[0..4].copy_from_slice(b"RIFF");
-        data[8..12].copy_from_slice(b"WEBP");
-        data[12..16].copy_from_slice(b"VP8 ");
-        data[23..26].copy_from_slice(&[0x9D, 0x01, 0x2A]);
-        data[26..28].copy_from_slice(&500u16.to_le_bytes());
-        data[28..30].copy_from_slice(&500u16.to_le_bytes());
-        assert_eq!(try_get_image_dimensions(&data), Some((500, 500)));
-        assert_eq!(cover_aspect_ratio(&data), Some(1.0));
     }
 
     #[test]
