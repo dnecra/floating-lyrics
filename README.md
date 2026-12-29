@@ -1,8 +1,9 @@
 
 # Floating Lyrics
 
+[![Download on itch.io](https://img.shields.io/badge/Download-itch.io-fa5c5c?style=flat-square&logo=itchdotio&logoColor=white)](https://necra.itch.io/floating-lyrics)
 [![Latest Release](https://img.shields.io/github/v/release/dnecra/floating-lyrics?style=flat-square)](https://github.com/dnecra/floating-lyrics/releases/latest)
-[![Platforms](https://img.shields.io/badge/Platforms-Windows-2ea44f?style=flat-square)](https://github.com/dnecra/floating-lyrics/releases/latest)
+[![Platforms](https://img.shields.io/badge/Platforms-Windows-2ea44f?style=flat-square)](https://necra.itch.io/floating-lyrics)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](Cargo.toml)
 
 A lightweight, **floating lyrics overlay** for **Windows**.
@@ -13,11 +14,11 @@ Play music in **Spotify, YouTube Music, Apple Music, or almost any media player*
 
 ## Download & Install
 
-Grab the installer from the **[Latest Release](https://github.com/dnecra/floating-lyrics/releases/latest)**.  
+Grab the desktop installer from **[itch.io](https://necra.itch.io/floating-lyrics)** *(recommended)*!  
 You don't need to download the server separately — the desktop app automatically downloads, starts, and updates the matching lyrics server in the background.
 
 ### Windows
-1. Download the **`Floating Lyrics_*_x64-setup.exe`** installer.
+1. Download the **`Floating Lyrics_*_x64-setup.exe`** installer from **[necra.itch.io/floating-lyrics](https://necra.itch.io/floating-lyrics)** *(or check [GitHub Releases](https://github.com/dnecra/floating-lyrics/releases))*.
 2. Run it and launch **Floating Lyrics** — it appears in your system tray and works with any Windows media player (Spotify, YouTube Music, Chrome, Apple Music, etc.).
 
 ---
@@ -50,11 +51,11 @@ Everything is accessible from the **system tray icon**:
 
 ---
 
-## Browser-Only Mode (No Desktop Overlay)
+## Server Mode (No Desktop Overlay)
 
-Prefer to view lyrics in a browser tab or on a second device without installing the desktop overlay?
+Prefer to view lyrics in a browser tab or on a second device without installing the desktop overlay? That's what the standalone **Server** release on GitHub provides (it does **not** include the floating desktop overlay — grab that from [itch.io](https://necra.itch.io/floating-lyrics)).
 
-1. Download the standalone server binary from the **[Latest Release](https://github.com/dnecra/floating-lyrics/releases/latest)**:
+1. Download the standalone server binary from the **[Latest Server Release](https://github.com/dnecra/floating-lyrics/releases/latest)**:
    - Windows: `floating-lyrics-server.exe`
 2. Run it.
 3. Open **[http://localhost:1312/lyrics/](http://localhost:1312/lyrics/)** in any browser.
