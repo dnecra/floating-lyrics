@@ -14,8 +14,9 @@
 		place,
 		vpos = 'bottom',
 		away = false,
+		showAlbum = true,
 		intro = null
-	}: { place: Place; vpos?: VerticalPlace; away?: boolean; intro?: IntroCard | null } = $props();
+	}: { place: Place; vpos?: VerticalPlace; away?: boolean; showAlbum?: boolean; intro?: IntroCard | null } = $props();
 
 	const activeCards = $derived.by(() => {
 		if (intro) {
@@ -114,6 +115,7 @@
 	<div class="cards">
 		<!-- an each, not a key block: the leaving card keeps its own song while it slides out -->
 		{#each activeCards as shown (shown.card)}
+			{@const albumText = shown.card === -1 || showAlbum ? shown.album : ''}
 			<div class="card" in:fly={slide.in} out:fly={slide.out}>
 				<div class="album-cover" class:intro-cover={shown.card === -1}>
 					{#if shown.coverOk && shown.cover !== failedCover}
@@ -136,8 +138,8 @@
 				</div>
 				<div class="song-text">
 					<p class="title" use:marquee><span class="run"><span class="word">{shown.title}</span></span></p>
-					{#if shown.artist || shown.album}
-						<p class="artist" use:marquee><span class="run"><span class="word">{shown.artist}{#if shown.artist && shown.album}<span class="sep">—</span>{/if}{shown.album}</span></span></p>
+					{#if shown.artist || albumText}
+						<p class="artist" use:marquee><span class="run"><span class="word">{shown.artist}{#if shown.artist && albumText}<span class="sep">—</span>{/if}{albumText}</span></span></p>
 					{/if}
 				</div>
 			</div>

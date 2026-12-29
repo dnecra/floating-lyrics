@@ -151,6 +151,12 @@ class LyricsConnection {
 	 * sync's `paused` is only its default, so the page must not act on it.
 	 */
 	playbackKnown = $state(false);
+	/**
+	 * True once the server has sent its initial WebSocket greeting (e.g. `song_updated`
+	 * and/or `translation_exclusions_updated`), so the page knows whether any media is
+	 * currently playing on SMTC.
+	 */
+	greetingReceived = $state(false);
 	/** The song as the card shows it, published as one settled unit (see `Presented`). */
 	presented = $state.raw<Presented>(NOTHING);
 	/** Theme color taken from the presented cover, used by the dynamic theme: it changes with the card. */
@@ -298,6 +304,7 @@ class LyricsConnection {
 	#open(): void {
 		this.status = 'connecting';
 		this.playbackKnown = false;
+		this.greetingReceived = false;
 		this.debug.url = wsUrl();
 		const socket = new WebSocket(this.debug.url);
 		this.#socket = socket;
@@ -355,6 +362,9 @@ class LyricsConnection {
 				break;
 			case 'lyrics_updated':
 				this.#sync.handleLyricsPush(message.data as LyricsPush | undefined);
+				break;
+			case 'translation_exclusions_updated':
+				this.greetingReceived = true;
 				break;
 			default:
 				break;

@@ -34,12 +34,40 @@ export const FONT_WEIGHTS: Record<FontWeightPreset, { main: number; translation:
 };
 
 export const ROMANIZATION_MODES: RomanizationMode[] = ['both', 'romanized', 'translated', 'off'];
-export const LYRIC_FONTS: LyricFont[] = ['inter-tight', 'geist-mono'];
-export const FONT_FAMILY_NAMES: Record<LyricFont, string> = { 'inter-tight': 'Inter Tight', 'geist-mono': 'Geist Mono' };
+export const LYRIC_FONTS: LyricFont[] = [
+	'inter-tight',
+	'nunito',
+	'plus-jakarta-sans',
+	'momo-trust-display',
+	'geist-mono'
+];
+export const FONT_FAMILY_NAMES: Record<LyricFont, string> = {
+	'inter-tight': 'Inter Tight',
+	nunito: 'Nunito',
+	'plus-jakarta-sans': 'Plus Jakarta Sans',
+	'momo-trust-display': 'Momo Trust Display',
+	'geist-mono': 'Geist Mono'
+};
+export const FONT_FAMILY_CSS: Record<LyricFont, string> = {
+	'inter-tight': "'Inter Tight Variable', sans-serif",
+	nunito: "'Nunito', sans-serif",
+	'plus-jakarta-sans': "'Plus Jakarta Sans', sans-serif",
+	'momo-trust-display': "'Momo Trust Display', sans-serif",
+	'geist-mono': "'Geist Mono', monospace"
+};
+/** Tighter display tracking for non-tight fonts so they match Inter Tight's compact feel. */
+export const FONT_FAMILY_TRACKING: Record<LyricFont, string> = {
+	'inter-tight': 'normal',
+	nunito: '-0.025em',
+	'plus-jakarta-sans': '-0.03em',
+	'momo-trust-display': '-0.025em',
+	'geist-mono': '-0.03em'
+};
 export const FONT_WEIGHT_PRESETS: FontWeightPreset[] = ['thin', 'regular', 'bold'];
 export const BACKGROUND_PRESETS: BackgroundPreset[] = ['none', 'half', 'solid'];
 export const COLOR_THEMES: ColorTheme[] = ['white', 'rose', 'amber', 'mint', 'sky', 'violet', 'dynamic'];
-export const LYRIC_ANIMATIONS: LyricAnimation[] = ['bounce', 'float', 'wave', 'elastic', 'none'];
+export const LYRIC_ANIMATIONS: LyricAnimation[] = ['bounce', 'wave', 'slide', 'none'];
+export const LYRIC_MODES: LyricMode[] = ['scroll', 'focus', 'single'];
 export const VERTICAL_PLACES: VerticalPlace[] = ['bottom', 'top'];
 
 type SavedSettings = {
@@ -55,6 +83,7 @@ type SavedSettings = {
 	/** The size the user chose, in px. What is drawn may be different (see `effectiveFontSize`). */
 	fontSize?: number;
 	karaoke?: boolean;
+	showAlbum?: boolean;
 	lyricAnimation?: LyricAnimation;
 	lyricMode?: LyricMode;
 };
@@ -95,6 +124,7 @@ class ScrollerSettings {
 	 */
 	fontSize = $state(FONT_SIZE_DEFAULT);
 	karaoke = $state(true);
+	showAlbum = $state(true);
 	lyricAnimation = $state<LyricAnimation>('bounce');
 	lyricMode = $state<LyricMode>('scroll');
 
@@ -151,7 +181,8 @@ class ScrollerSettings {
 			this.verticalPosition = saved.verticalPosition;
 		}
 		if (typeof saved.karaoke === 'boolean') this.karaoke = saved.karaoke;
-		if (saved.lyricMode === 'scroll' || saved.lyricMode === 'single') this.lyricMode = saved.lyricMode;
+		if (typeof saved.showAlbum === 'boolean') this.showAlbum = saved.showAlbum;
+		if (LYRIC_MODES.includes(saved.lyricMode as LyricMode)) this.lyricMode = saved.lyricMode as LyricMode;
 		if (LYRIC_ANIMATIONS.includes(saved.lyricAnimation as LyricAnimation)) {
 			this.lyricAnimation = saved.lyricAnimation as LyricAnimation;
 		}
@@ -175,6 +206,7 @@ class ScrollerSettings {
 			width: this.width,
 			fontSize: this.fontSize,
 			karaoke: this.karaoke,
+			showAlbum: this.showAlbum,
 			lyricAnimation: this.lyricAnimation,
 			lyricMode: this.lyricMode
 		};

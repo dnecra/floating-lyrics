@@ -30,8 +30,8 @@ export type Line = {
 	injected?: 'leading' | 'mid' | 'trailing';
 };
 
-export type LyricMode = 'scroll' | 'single';
-export type LyricAnimation = 'bounce' | 'float' | 'wave' | 'elastic' | 'none';
+export type LyricMode = 'scroll' | 'focus' | 'single';
+export type LyricAnimation = 'bounce' | 'wave' | 'slide' | 'none';
 export type Place = 'left' | 'middle' | 'right';
 export type VerticalPlace = 'bottom' | 'top';
 export type RomanizationMode = 'both' | 'romanized' | 'translated' | 'off';
@@ -39,4 +39,4 @@ export type FontWeightPreset = 'thin' | 'regular' | 'bold';
 export type BackgroundPreset = 'none' | 'half' | 'solid';
 export type ColorTheme = 'white' | 'rose' | 'amber' | 'mint' | 'sky' | 'violet' | 'dynamic';
 
-export type LyricFont = 'inter-tight' | 'geist-mono';
+export type LyricFont = 'inter-tight' | 'nunito' | 'plus-jakarta-sans' | 'momo-trust-display' | 'geist-mono';

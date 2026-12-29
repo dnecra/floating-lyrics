@@ -8,6 +8,7 @@
 		FONT_WEIGHT_PRESETS,
 		LYRIC_ANIMATIONS,
 		LYRIC_FONTS,
+		LYRIC_MODES,
 		FONT_FAMILY_NAMES,
 		ROMANIZATION_MODES,
 		nextInCycle
@@ -76,9 +77,8 @@
 
 	const ANIMATION_LABELS: Record<LyricAnimation, string> = {
 		bounce: 'word bounce',
-		float: 'gentle float',
 		wave: 'tilt wave',
-		elastic: 'elastic pop',
+		slide: 'slide up',
 		none: 'off'
 	};
 	const BG_LABELS: Record<BackgroundPreset, string> = {
@@ -106,13 +106,39 @@
 	});
 	let inside = false; // a mouse or pen is somewhere over the page
 	let hasFocus = false; // keyboard focus is on a control
+	let suppressHoverUntil = 0; // ignore trailing hover events right after closing/releasing controls
 	let hideTimer: ReturnType<typeof setTimeout> | undefined;
 	let wasShown = false;
+	let wasForced = false;
 	let reveal = 0; // which button reveal is the latest
 	let drag: { id: number; side: string; left: number; size: number; x: number } | null = null;
 	let frame = 0;
 	const DRAG_STEP = 18; // px of vertical drag per font step
 	let sizing = $state<{ id: number; y: number } | null>(null); // the size grip is held
+
+	function dismiss() {
+		clearTimeout(hideTimer);
+		inside = false;
+		hasFocus = false;
+		open = false;
+		suppressHoverUntil = performance.now() + 350;
+		if (document.activeElement instanceof HTMLElement && bar?.contains(document.activeElement)) {
+			document.activeElement.blur();
+		}
+	}
+	function handleClose(e: MouseEvent) {
+		e.stopPropagation();
+		dismiss();
+		closeLyricControl();
+	}
+	// When tray-latched Lyric Control or Alt+Shift+F ends, click-through turns back
+	// on so the webview never receives a pointerleave; clear local hover state so
+	// the controls cannot stay stuck open.
+	$effect(() => {
+		const forced = forceVisible;
+		if (wasForced && !forced) dismiss();
+		wasForced = forced;
+	});
 
 	function show() {
 		clearTimeout(hideTimer);
@@ -167,7 +193,7 @@
 	// (phones and tablets with no mouse attached can still report stray mouse events: ignore them)
 	const hovers = (e: PointerEvent) => e.pointerType !== 'touch' && !matchMedia('(any-hover: none)').matches;
 	function pointerSeen(e: PointerEvent) {
-		if (!hovers(e) || drag || sizing) return;
+		if (!hovers(e) || drag || sizing || performance.now() < suppressHoverUntil) return;
 		if (overRegion(e)) {
 			inside = true;
 			show();
@@ -183,7 +209,7 @@
 	}
 	// a tap brings the controls up for a while
 	function touched(e: PointerEvent) {
-		if (e.pointerType !== 'touch' || !overRegion(e)) return;
+		if (e.pointerType !== 'touch' || performance.now() < suppressHoverUntil || !overRegion(e)) return;
 		show();
 		hideSoon(IDLE_TOUCH);
 	}
@@ -335,11 +361,9 @@
 		type="button"
 		aria-label="Close lyric control"
 		title="Close lyric control"
-		onclick={closeLyricControl}
+		onclick={handleClose}
 	>
-		<svg viewBox="0 0 20 20" aria-hidden="true">
-			<path d="M5 5 15 15M15 5 5 15" />
-		</svg>
+		<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15" /></svg>
 	</button>
 {/snippet}
 
@@ -368,13 +392,13 @@
 
 	<!-- Horizontal Position: 3 sleek alignment bars -->
 	<button class="ctl-item" type="button" onclick={cyclePlace} aria-label={`Horizontal position: ${place}`}>
-		<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+		<svg viewBox="0 0 20 20" aria-hidden="true">
 			{#if place === 'left'}
-				<path d="M3.5 5.5h11M3.5 10h13M3.5 14.5h8" />
+				<rect x="3" y="3" width="14" height="14" rx="3" class="dim" /><path d="M7 7v6" />
 			{:else if place === 'right'}
-				<path d="M5.5 5.5h11M3.5 10h13M8.5 14.5h8" />
+				<rect x="3" y="3" width="14" height="14" rx="3" class="dim" /><path d="M13 7v6" />
 			{:else}
-				<path d="M4.5 5.5h11M3.5 10h13M6 14.5h8" />
+				<rect x="3" y="3" width="14" height="14" rx="3" class="dim" /><path d="M10 7v6" />
 			{/if}
 		</svg>
 		<span class="label">Position · {place}</span>
@@ -382,36 +406,31 @@
 
 	<!-- Vertical Position: top vs bottom dock anchor -->
 	<button class="ctl-item" type="button" onclick={toggleVpos} aria-label={`Vertical position: ${vpos}`}>
-		<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-			<rect x="3" y="3" width="14" height="14" rx="3.2" opacity="0.55" />
+		<svg viewBox="0 0 20 20" aria-hidden="true">
 			{#if vpos === 'top'}
-				<rect x="5.5" y="5.5" width="9" height="2.6" rx="1.2" fill="currentColor" stroke="none" />
-				<path d="M10 10.5v3.5m-2-1.8 2 2 2-2" />
+				<rect x="3" y="3" width="14" height="14" rx="3" class="dim" /><path d="M7 7h6" />
 			{:else}
-				<rect x="5.5" y="11.9" width="9" height="2.6" rx="1.2" fill="currentColor" stroke="none" />
-				<path d="M10 9.5V6m-2 1.8 2-2 2 2" />
+				<rect x="3" y="3" width="14" height="14" rx="3" class="dim" /><path d="M7 13h6" />
 			{/if}
 		</svg>
 		<span class="label">Anchor · {vpos}</span>
 	</button>
 
-	<!-- Lyric Mode: multi-line scroll vs single spotlight line -->
-	<button class="ctl-item" type="button" onclick={() => (lyricMode = lyricMode === 'scroll' ? 'single' : 'scroll')} aria-label={`Lyric mode: ${lyricMode}`}>
+	<!-- Lyric Mode: scroll / focus (Apple Music scale) / single spotlight line -->
+	<button class="ctl-item" type="button" onclick={() => (lyricMode = nextInCycle(LYRIC_MODES, lyricMode))} aria-label={`Lyric mode: ${lyricMode}`}>
 		<svg viewBox="0 0 20 20" aria-hidden="true">
 			{#if lyricMode === 'single'}
-				<rect x="2.5" y="8.4" width="15" height="3.2" rx="1.6" fill="currentColor" />
-				<rect x="6" y="4.2" width="8" height="1.5" rx="0.75" fill="currentColor" opacity="0.22" />
-				<rect x="6" y="14.3" width="8" height="1.5" rx="0.75" fill="currentColor" opacity="0.22" />
+				<path d="M3 6V3h3M14 3h3v3M17 14v3h-3M6 17H3v-3" class="dim" /><path d="M6.5 10h7" />
+			{:else if lyricMode === 'focus'}
+				<path d="M6 5h8M6 15h8" class="dim" /><path d="M3 10h14" />
 			{:else}
-				<rect x="4.5" y="4" width="11" height="2.2" rx="1.1" fill="currentColor" opacity="0.45" />
-				<rect x="2.5" y="8.7" width="15" height="2.6" rx="1.3" fill="currentColor" />
-				<rect x="4.5" y="13.8" width="11" height="2.2" rx="1.1" fill="currentColor" opacity="0.45" />
+				<path d="M3 5h6M3 10h6M3 15h6" /><path d="M14.5 15V5M12 7.5 14.5 5 17 7.5" class="dim" />
 			{/if}
 		</svg>
 		<span class="label">Mode · {lyricMode}</span>
 	</button>
 
-	<!-- Animation Preset: bounce / float / wave / bloom / none -->
+	<!-- Animation Preset: bounce / wave / slide / none -->
 	<button
 		class="ctl-item"
 		class:on={lyricAnimation !== 'none'}
@@ -420,25 +439,15 @@
 		aria-label={`Animation: ${ANIMATION_LABELS[lyricAnimation]}`}
 		aria-pressed={lyricAnimation !== 'none'}
 	>
-		<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+		<svg viewBox="0 0 20 20" aria-hidden="true">
 			{#if lyricAnimation === 'bounce'}
-				<path d="M3 15.5h14" opacity="0.4" />
-				<path d="M4.5 13c1.6-4.8 3.3-7 5.5-7s3.9 2.2 5.5 7" />
-				<circle cx="10" cy="6" r="2.1" fill="currentColor" stroke="none" />
-			{:else if lyricAnimation === 'float'}
-				<path d="M3.5 12.5c2.2-1.8 4.2-1.8 6.5 0s4.3 1.8 6.5 0" opacity="0.55" />
-				<path d="M4.5 8c2-1.8 3.8-1.8 5.5 0s3.5 1.8 5.5 0" />
-				<circle cx="10" cy="4.2" r="1.4" fill="currentColor" stroke="none" />
+				<path d="M3 17h14" class="dim" /><path d="M3 14C4 5 9 5 10 14C11 7 16 7 17 14" />
 			{:else if lyricAnimation === 'wave'}
-				<path d="M2.5 10c1.4-4.5 3.1-4.5 4.5 0s3.1 4.5 4.5 0 3.1-4.5 4.5 0" />
-				<circle cx="16.8" cy="10" r="1.4" fill="currentColor" stroke="none" />
-			{:else if lyricAnimation === 'elastic'}
-				<path d="M4 6.5c3.5-2.5 8.5-2.5 12 0" />
-				<path d="M4 13.5c3.5 2.5 8.5 2.5 12 0" />
-				<ellipse cx="10" cy="10" rx="3.4" ry="2.1" fill="currentColor" stroke="none" />
+				<path d="M3 10C4.5 4 8.5 4 10 10S15.5 16 17 10" />
+			{:else if lyricAnimation === 'slide'}
+				<path d="M4 16.5h12" class="dim" /><path d="M10 13.5V4.5M6 8.5l4-4 4 4" />
 			{:else}
-				<circle cx="10" cy="10" r="5" opacity="0.4" />
-				<path d="M4 16 16 4" />
+				<circle cx="10" cy="10" r="7" class="dim" /><path d="M5 15 15 5" />
 			{/if}
 		</svg>
 		<span class="label">Animation · {ANIMATION_LABELS[lyricAnimation]}</span>
@@ -454,13 +463,10 @@
 		aria-pressed={romanizationMode !== 'off'}
 		aria-label="Translation mode"
 	>
-		<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round">
-			<g opacity={hasSubs && romanizationMode === 'off' ? 0.42 : 1}>
-				<path d="M3 5.2h7.4M6.7 3.4v1.8M9 5.2c-.6 3-2.7 5.4-5.5 6.5M4.8 7.5c.9 1.9 2.3 3.3 4.2 4.1" />
-				<path d="m10.8 16.5 3.1-7.4 3.1 7.4M11.9 14h4" />
-			</g>
+		<svg viewBox="0 0 20 20" aria-hidden="true">
+			<g class:dim={hasSubs && romanizationMode === 'off'}><path d="M3 5h8M7 3v2M9.5 5C9 8.5 6.500 11 3 12.500M5 8c1 2 3 3.500 5 4.300" /><path d="M10.500 17 14 9l3.500 8M11.800 14h4.400" /></g>
 			{#if hasSubs && romanizationMode === 'off'}
-				<path d="M3.5 16.5 16.5 3.5" />
+				<path d="M4 16 16 4" />
 			{/if}
 		</svg>
 		<span class="label">Translation · {hasSubs ? romanizationMode : 'unavailable'}</span>
@@ -473,14 +479,7 @@
 		onclick={() => (fontFamily = nextInCycle(LYRIC_FONTS, fontFamily))}
 		aria-label={`Font: ${FONT_FAMILY_NAMES[fontFamily]}`}
 	>
-		<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
-			{#if fontFamily === 'geist-mono'}
-				<path d="M5.5 4.5 3 10l2.5 5.5M14.5 4.5 17 10l-2.5 5.5M8.2 7h3.6M10 7v6.2M8.6 13.2h2.8" />
-			{:else}
-				<path d="M3.5 14.5 7 5.5l3.5 9M4.7 11.7h4.6" />
-				<path d="M16.5 11.4v3.1m0-1.9a2.1 2.1 0 1 0 0 1.4" />
-			{/if}
-		</svg>
+		<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 7V5h9v2M10 5v10M8 15h4" /></svg>
 		<span class="label">Font · {FONT_FAMILY_NAMES[fontFamily]}</span>
 	</button>
 
@@ -491,14 +490,8 @@
 		onclick={() => (fontWeightPreset = nextInCycle(FONT_WEIGHT_PRESETS, fontWeightPreset))}
 		aria-label={`Font weight: ${fontWeightPreset}`}
 	>
-		<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
-			<path
-				d="M6.2 13.5 10 4.5l3.8 9M7.5 10.7h5"
-				stroke-width={fontWeightPreset === 'thin' ? 1.2 : fontWeightPreset === 'regular' ? 1.85 : 2.6}
-			/>
-			<circle cx="6.8" cy="16.5" r="1.1" fill="currentColor" stroke="none" />
-			<circle cx="10" cy="16.5" r="1.1" fill="currentColor" stroke="none" opacity={fontWeightPreset === 'thin' ? 0.25 : 1} />
-			<circle cx="13.2" cy="16.5" r="1.1" fill="currentColor" stroke="none" opacity={fontWeightPreset === 'bold' ? 1 : 0.25} />
+		<svg viewBox="0 0 20 20" aria-hidden="true">
+			<g class={fontWeightPreset === 'thin' ? 'w1' : fontWeightPreset === 'regular' ? 'w2' : 'w3'}><path d="M3 15 7 5l4 10M4.4 11.5h5.2" /><circle cx="14.5" cy="12.5" r="2.5" /><path d="M17 10v5" /></g>
 		</svg>
 		<span class="label">Weight · {fontWeightPreset}</span>
 	</button>
@@ -516,7 +509,7 @@
 
 	<!-- Text Background: off / half-transparent / solid -->
 	<button
-		class="ctl-item"
+		class="ctl-item bg-ctl"
 		class:on={backgroundPreset !== 'none'}
 		type="button"
 		onclick={() => (backgroundPreset = nextInCycle(BACKGROUND_PRESETS, backgroundPreset))}
@@ -524,16 +517,8 @@
 		aria-label={`Text background: ${BG_LABELS[backgroundPreset]}`}
 	>
 		<svg viewBox="0 0 20 20" aria-hidden="true">
-			{#if backgroundPreset === 'solid'}
-				<rect x="2.5" y="3.5" width="15" height="13" rx="3.6" fill="currentColor" />
-				<path d="M7 13.3 10 6.5l3 6.8M8.1 11h3.8" fill="none" stroke="#141414" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
-			{:else if backgroundPreset === 'half'}
-				<rect x="2.5" y="3.5" width="15" height="13" rx="3.6" fill="currentColor" fill-opacity="0.32" stroke="currentColor" stroke-width="1.45" />
-				<path d="M7 13.3 10 6.5l3 6.8M8.1 11h3.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
-			{:else}
-				<rect x="2.8" y="3.8" width="14.4" height="12.4" rx="3.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2.6 2.2" opacity="0.65" />
-				<path d="M7 13.3 10 6.5l3 6.8M8.1 11h3.8" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" />
-			{/if}
+			<rect x="3" y="3" width="14" height="14" rx="3" class:dim={backgroundPreset === 'none'} class:tint={backgroundPreset === 'half'} class:fill={backgroundPreset === 'solid'} />
+			<path d="M7 8h6M7 12h4" class:knockout={backgroundPreset === 'solid'} />
 		</svg>
 		<span class="label">Background · {BG_LABELS[backgroundPreset]}</span>
 	</button>
@@ -564,8 +549,8 @@
 		</button>
 		<button class="size-grip" type="button" aria-label="Font size: drag up or down" title="Drag or scroll to resize" onpointerdown={startSize} onkeydown={sizeKey}>
 			<svg viewBox="0 0 20 20" aria-hidden="true">
-				<path class="scroll-arrow" d="m6 7.5 4-4 4 4" />
-				<path class="scroll-arrow scroll-arrow-down" d="m6 12.5 4 4 4-4" />
+				<path class="scroll-arrow" d="M6 7l4-4 4 4" />
+				<path class="scroll-arrow scroll-arrow-down" d="M6 13l4 4 4-4" />
 			</svg>
 		</button>
 		<button class="size-btn" type="button" aria-label="Decrease font size" title="Smaller text" onclick={() => onFontStep(-1)}>
@@ -654,26 +639,36 @@
 		border-color: rgba(255, 255, 255, 0.45);
 		color: #fff;
 	}
-	.ctl-item svg {
+	/* one icon system: 20px grid, one size, one stroke, one faded tone */
+	svg {
 		display: block;
 		width: clamp(15px, 1.02vw, 18px);
 		height: clamp(15px, 1.02vw, 18px);
+		overflow: visible;
+		fill: none;
+		stroke: currentColor;
+		stroke-width: 1.6;
+		stroke-linecap: round;
+		stroke-linejoin: round;
 		pointer-events: none;
 	}
+	svg .dim { opacity: 0.35; }
+	svg .w1 { stroke-width: 1; }
+	svg .w2 { stroke-width: 1.8; }
+	svg .w3 { stroke-width: 2.8; }
+	svg .tint { fill: currentColor; fill-opacity: 0.3; }
+	svg .fill { fill: currentColor; }
+	svg .knockout { stroke: #141414; }
+	.bg-ctl svg { color: var(--ink); }
 	.swatch {
-		width: 14px;
-		height: 14px;
+		width: calc(100% - 12px);
+		height: calc(100% - 12px);
 		border-radius: 50%;
 		background: var(--ink);
-		border: 3px solid var(--text-bg);
-		box-sizing: content-box;
-		scale: 0.85;
-		box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25);
+		pointer-events: none;
 	}
 	.swatch.dynamic {
 		background: conic-gradient(from 45deg, #f472b6, #fbbf24, #34d399, #60a5fa, #a78bfa, #f472b6);
-		border-color: #141414;
-		box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.45);
 	}
 
 	.label {
@@ -739,16 +734,6 @@
 		outline-offset: 2px;
 		border-radius: 6px;
 	}
-	.lyric-control-close svg {
-		display: block;
-		width: clamp(16px, 1.08vw, 20px);
-		height: clamp(16px, 1.08vw, 20px);
-		fill: none;
-		stroke: currentColor;
-		stroke-width: 1.85;
-		stroke-linecap: round;
-		pointer-events: none;
-	}
 
 	/* width guide: a dashed line on each outer edge, dragged sideways */
 	.width-guide {
@@ -802,8 +787,6 @@
 	.font-rail .size-grip { cursor: ns-resize; touch-action: none; }
 	.font-rail .size-btn { position: relative; width: 18px; height: 18px; border-radius: 4px; }
 	.font-rail .size-btn::after { content: ''; position: absolute; inset: -6px; } /* easier to hit */
-	.font-rail .size-btn svg { width: 13px; height: 13px; stroke-width: 1.9; }
-	.font-rail svg { width: 18px; height: 18px; overflow: visible; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 	.sizing .scroll-arrow { animation-play-state: paused; }
 	.scroll-arrow { animation: scroll-nudge 1.35s ease-in-out infinite; }
 	.scroll-arrow-down { animation-delay: 0.18s; }

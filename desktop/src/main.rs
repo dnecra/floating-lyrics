@@ -562,7 +562,10 @@ fn go_live_at(app: &AppHandle, url: Url) {
     }
 
     let generation = STATE.nav_generation.fetch_add(1, Ordering::SeqCst) + 1;
-    let _ = window.navigate(fresh_url(url));
+    let target = fresh_url(url);
+    if window.navigate(target).is_err() {
+        let _ = window.reload();
+    }
 
     // Fallback reveal only if `on_page_load` never arrives for this navigation;
     // never overrides hover-hide alpha after a normal reveal.

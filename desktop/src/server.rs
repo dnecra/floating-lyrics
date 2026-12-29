@@ -365,6 +365,13 @@ fn restart_inner(data_dir: &Path, report: Report, check_updates: bool) -> Result
         wait_until_port_free(Duration::from_secs(5));
     }
     if probe() {
+        // An external Floating Lyrics server (e.g. a dev server started outside
+        // the wrapper) is already healthy on this port: don't kill it or fail a
+        // manual restart — keep it idle so the caller still reloads the page.
+        if check_updates && running_server_pid().is_some() {
+            set_phase(Phase::Idle, None);
+            return Ok(());
+        }
         let error = format!(
             "another program is already serving {HOST}:{PORT}; close it and try again"
         );

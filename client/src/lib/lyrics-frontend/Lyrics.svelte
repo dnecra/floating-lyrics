@@ -67,10 +67,14 @@
 
 	const SPRING = {
 		follow: { type: 'spring', visualDuration: 0.55, bounce: 0 },
+		focusFollow: { type: 'spring', visualDuration: 0.9, bounce: 0 },
 		browse: { type: 'spring', visualDuration: 0.3, bounce: 0 },
-		seek: { type: 'spring', visualDuration: 0.65, bounce: 0 }
+		seek: { type: 'spring', visualDuration: 0.65, bounce: 0 },
+		focusSeek: { type: 'spring', visualDuration: 0.95, bounce: 0 }
 	} as const;
 	const RIPPLE = 0.045; // seconds between neighbouring lines
+	const FOCUS_RIPPLE = 0.07; // gentler ripple in focus mode
+	const FOCUS_SCALE = 0.56; // matches `.lyric-container.focus .line > .line-body` scale
 	const RIPPLE_ROWS = 8; // the ripple stops growing after this many lines
 	const ENTER = 56; // px the lines rise from on first show
 	const ENTER_DELAY = 0; // song-info readiness is coordinated by the page before lyrics mount visually
@@ -190,9 +194,9 @@
 		return wordElapsedMs < (lines[current]?.t ?? 0) ? current - 1 : current;
 	});
 
-	// Scroll mode: during a blank line the next line stays hidden until the countdown starts.
+	// Scroll/focus modes: during a blank line the next line stays hidden until the countdown starts.
 	const holding = $derived(
-		lyricMode === 'scroll' &&
+		lyricMode !== 'single' &&
 			!!lines[current]?.blank &&
 			!!lines[current + 1] &&
 			countdownDots(lines[current + 1].t, elapsedMs) === 0
@@ -349,20 +353,24 @@
 	// slot is reserved even after the last line, so the active line stays in the middle.
 	// Browsing can bring any line into that middle slot.
 	function layout(els: HTMLElement[], index: number, view: number, browsing: number | null, hold = false) {
-		const at = (i: number) => els[Math.min(Math.max(i, 0), els.length - 1)];
 		const m = measure(els);
 		const idx = (i: number) => Math.min(Math.max(i, 0), els.length - 1);
 		const top = (i: number) => m.tops[idx(i)];
 		const bottom = (i: number) => m.tops[idx(i)] + m.heights[idx(i)];
 		const middle = (i: number) => m.tops[idx(i)] + m.heights[idx(i)] / 2;
+		const single = lyricMode === 'single';
+		const focusMode = lyricMode === 'focus';
 		// the bottom of the group when line `i` is in the middle of the three
+		// In focus mode the line below `i` is scaled to FOCUS_SCALE anchored at its top,
+		// so use its visual bottom instead of its unscaled layout box.
 		const slot = (i: number) => {
-			const next = i + 1 < els.length ? at(i + 1) : null;
-			return next ? bottom(i + 1) : bottom(i);
+			if (i + 1 < els.length) {
+				return focusMode ? top(i + 1) + m.heights[i + 1] * FOCUS_SCALE : bottom(i + 1);
+			}
+			return bottom(i);
 		};
 		// room under/above the group, so descenders and the feather never reach the edge of the box
 		// Single mode rests the active line itself on the anchor edge, in every position.
-		const single = lyricMode === 'single';
 		const tail = m.tailFont * (single ? 0.25 : 0.6);
 		// before the first line, the first line waits at the focus
 		const focus = Math.max(index, 0);
@@ -378,7 +386,13 @@
 			// so the gap matches bottom position identically.
 			const prevHidden = browsing === null && focus > 0 && (focus - 1 < cutoff || !!lines[focus]?.blank);
 			const leadIdx = single || hold || focus === 0 || prevHidden ? focus : focus - 1;
-			follow = tail - top(leadIdx);
+			// In focus mode the line above `focus` is scaled to FOCUS_SCALE anchored at its
+			// bottom, so use its visual top to keep the exact same gap under song-info.
+			const leadTop =
+				focusMode && leadIdx === focus - 1
+					? top(leadIdx) + m.heights[leadIdx] * (1 - FOCUS_SCALE)
+					: top(leadIdx);
+			follow = tail - leadTop;
 			ceil = tail - top(0);
 			floor = tail - top(els.length - 1);
 		} else {
@@ -404,7 +418,8 @@
 		const top = tops[i] + follow;
 		// a held blank has nothing under it: keep the mask solid there, so its rise is not cut
 		const end = top + heights[i] + (hold ? tail : 0);
-		const above = i > 0 ? tops[i] - tops[i - 1] : heights[i];
+		const prevVisTop = i > 0 ? tops[i - 1] + (lyricMode === 'focus' ? heights[i - 1] * (1 - FOCUS_SCALE) : 0) : 0;
+		const above = i > 0 ? tops[i] - prevVisTop : heights[i];
 		const last = Math.max(groupBottom + follow, end);
 		stage.style.setProperty('--feather-tail', `${tail}px`);
 		stage.style.setProperty('--feather-a', `${top - above - tail}px`);
@@ -421,7 +436,7 @@
 	function fit(els: HTMLElement[]) {
 		const now = Number(region.style.getPropertyValue('--fit')) || 1;
 		let next = 1;
-		for (const row of els.flatMap((el) => [...el.querySelectorAll<HTMLElement>(':scope > p')])) {
+		for (const row of els.flatMap((el) => [...el.querySelectorAll<HTMLElement>(':scope > .line-body > p')])) {
 			let widest = 0;
 			for (const word of row.querySelectorAll<HTMLElement>(':scope > .joined, :scope > .word:not(.loose)')) {
 				widest = Math.max(widest, word.offsetWidth);
@@ -548,6 +563,11 @@
 			enterTimer = setTimeout(() => region.classList.remove('entering', 'solo'), (ENTER_DELAY + ENTER_STAGGER * 3 + ENTER_TIME) * 1000);
 		}
 
+		const focusMode = lyricMode === 'focus';
+		const followSpring = focusMode ? SPRING.focusFollow : SPRING.follow;
+		const seekSpring = focusMode ? SPRING.focusSeek : SPRING.seek;
+		const stepRipple = focusMode ? FOCUS_RIPPLE : RIPPLE;
+
 		// every line is drawn and placed on every move, so none can be left at a stale offset
 		for (let i = 0; i < els.length; i++) {
 			const el = els[i];
@@ -573,17 +593,20 @@
 			} else {
 				// the ripple: a line already moving just retargets, so it never stops and waits again
 				const moving = row.y.isAnimating() && now >= row.start;
-				const wait = mode === 'step' && !moving ? RIPPLE * Math.min(Math.max(i - index, 0), RIPPLE_ROWS) : 0;
-				glide(row, S, SPRING.follow, wait);
+				const wait = mode === 'step' && !moving ? stepRipple * Math.min(Math.max(i - index, 0), RIPPLE_ROWS) : 0;
+				glide(row, S, followSpring, wait);
 			}
 
 			// look: app.css does the fading
 			// a line that would hang over the edge of the box fades out whole, so none is ever cut
-			const whole = tops[i] + S >= -4 && tops[i] + h + S <= view + 4;
+			const visTop =
+				focusMode && browsing === null && i < focus ? tops[i] + h * (1 - FOCUS_SCALE) : tops[i];
+			const visBottom =
+				focusMode && browsing === null && i > focus ? tops[i] + h * FOCUS_SCALE : tops[i] + h;
+			const whole = visTop + S >= -4 && visBottom + S <= view + 4;
 			if (shown(i)) {
-				const rest = tops[i] + follow;
-				regionTop = Math.min(regionTop, rest);
-				regionBottom = Math.max(regionBottom, rest + h);
+				regionTop = Math.min(regionTop, visTop + follow);
+				regionBottom = Math.max(regionBottom, visBottom + follow);
 			}
 			if (entrance) el.style.setProperty('--enter-delay', `${entering(i)}s`);
 			// the held line keeps its place in the layout; it is only not painted
@@ -593,7 +616,7 @@
 			el.classList.toggle('held', held);
 			if (arriving) {
 				row.y.jump(S + h);
-				glide(row, S, SPRING.follow);
+				glide(row, S, followSpring);
 			}
 			el.dataset.look = browsing !== null ? 'browsing' : i === index ? 'active' : shown(i) && whole && !held ? 'near' : 'far';
 		}
@@ -603,7 +626,7 @@
 		region.dataset.bottom = String(Math.min(view, regionBottom));
 
 		if (jump) {
-			carry(from, mode === 'browse' ? SPRING.browse : mode === 'release' ? SPRING.follow : SPRING.seek, push);
+			carry(from, mode === 'browse' ? SPRING.browse : mode === 'release' ? followSpring : seekSpring, push);
 		}
 
 		entered = true;
@@ -737,12 +760,16 @@
 		});
 	}
 
-	// every style starts and ends at rest. `k` (0..1) shrinks how far a squeezed wave reaches.
+	// every style ends at rest. `k` (0..1) shrinks how far a squeezed wave reaches.
 	type WaveSpec = {
 		frames: (k: number) => string[];
+		clipPath?: (k: number) => string[];
+		opacity?: number[];
 		duration: number;
 		times: number[];
 		ease: [number, number, number, number][];
+		/** Hold the first frame during the stagger delay (used by `slide`). */
+		backwards?: boolean;
 	};
 	const WAVES: Record<Exclude<LyricAnimation, 'none'>, WaveSpec> = {
 		bounce: {
@@ -750,17 +777,6 @@
 			duration: 1.2,
 			times: [0, 0.35, 1],
 			ease: [[0.3, 0.5, 0.3, 1], [0.4, 0, 0.15, 1]]
-		},
-		float: {
-			frames: (k) => [
-				'translateY(0em) scale(1)',
-				`translateY(${-0.22 * k}em) scale(${1 + 0.045 * k})`,
-				`translateY(${-0.06 * k}em) scale(${1 + 0.015 * k})`,
-				'translateY(0em) scale(1)'
-			],
-			duration: 1.55,
-			times: [0, 0.42, 0.72, 1],
-			ease: [[0.22, 1, 0.36, 1], [0.45, 0, 0.55, 1], [0.4, 0, 0.2, 1]]
 		},
 		wave: {
 			frames: (k) => [
@@ -773,16 +789,20 @@
 			times: [0, 0.32, 0.68, 1],
 			ease: [[0.25, 0.8, 0.3, 1], [0.42, 0, 0.38, 1], [0.35, 0, 0.2, 1]]
 		},
-		elastic: {
-			frames: (k) => [
-				'translateY(0em) scale(1, 1)',
-				`translateY(${-0.18 * k}em) scale(${1 + 0.13 * k}, ${1 - 0.1 * k})`,
-				`translateY(${-0.08 * k}em) scale(${1 - 0.05 * k}, ${1 + 0.08 * k})`,
-				'translateY(0em) scale(1, 1)'
+		slide: {
+			// Single continuous sunrise glide from hidden behind the baseline
+			// straight into rest: one unbroken ease-out curve with zero mid-step
+			// hitch or bounce, using `polygon(...)` so descenders and glow never clip.
+			frames: (k) => [`translateY(${0.95 * k}em)`, 'translateY(0em)'],
+			clipPath: () => [
+				'polygon(-200% -200%, 300% -200%, 300% 0%, -200% 0%)',
+				'polygon(-200% -200%, 300% -200%, 300% 155%, -200% 155%)'
 			],
-			duration: 1.15,
-			times: [0, 0.3, 0.65, 1],
-			ease: [[0.22, 1, 0.36, 1], [0.38, 0, 0.32, 1], [0.3, 0, 0.2, 1]]
+			opacity: [0, 1],
+			duration: 1.05,
+			times: [0, 1],
+			ease: [[0.16, 1, 0.3, 1]],
+			backwards: true
 		}
 	};
 	// When the clock is corrected the active line can step back a line and forward again. That is
@@ -799,7 +819,7 @@
 		}
 		const spec = WAVES[lyricAnimation];
 		if (!spec) return;
-		const { frames, duration, times, ease } = spec;
+		const { frames, clipPath, opacity, duration, times, ease, backwards } = spec;
 		const row = rows()[current];
 		if (!row || calm() || visuallyHidden()) return;
 		[...waves.keys()].forEach(settle); // the previous line's, and this one's if it is activated again within its own wave
@@ -818,8 +838,17 @@
 		});
 		const scale = waveScale(full, room);
 		if (!scale) return;
-		const pose = frames(waveReach(scale));
+		const reach = waveReach(scale);
+		const pose = frames(reach);
+		const clip = clipPath?.(reach);
+		const keyframes = {
+			transform: pose,
+			...(clip ? { clipPath: clip } : {}),
+			...(opacity ? { opacity } : {})
+		};
 		const glowFrames = times.length === 4 ? [0, 1, 0.45, 0] : [0, 1, 0];
+		const glowTimes = times.length === 2 ? [0, 0.35, 1] : times;
+		const glowEase = times.length === 2 ? ([[0.3, 0.5, 0.3, 1], [0.4, 0, 0.15, 1]] as [number, number, number, number][]) : ease;
 
 		const start = performance.now();
 		played.set(row, { at: start, kind: lyricAnimation });
@@ -830,11 +859,15 @@
 			const glow = word.classList.contains('synced-word') ? null : word.querySelector<HTMLElement>('.glow');
 			const at = start + delay * 1000;
 			// a transform string (not `y`) keeps this independent of anything else moving the word
-			const bounce = animate(word, { transform: pose }, { duration: duration * scale, delay, times, ease });
+			const bounce = animate(
+				word,
+				keyframes,
+				{ duration: duration * scale, delay, times, ease, ...(backwards ? { fill: 'backwards' as const } : {}) }
+			);
 			if (!glow) return [{ go: bounce, at, el: word, glow: false }];
 			return [
 				{ go: bounce, at, el: word, glow: false },
-				{ go: animate(glow, { opacity: glowFrames }, { duration: duration * scale, delay, times, ease }), at, el: glow, glow: true }
+				{ go: animate(glow, { opacity: glowFrames }, { duration: duration * scale, delay, times: glowTimes, ease: glowEase }), at, el: glow, glow: true }
 			];
 		});
 		waves.set(row, running);
@@ -1061,6 +1094,7 @@
 	bind:this={stage}
 	class:settled
 	class:single={lyricMode === 'single'}
+	class:focus={lyricMode === 'focus'}
 	class:waiting={!open || !positioned}
 
 	style:width={`${width}%`}
@@ -1072,13 +1106,14 @@
 					{@const text = line.text?.trim() ? line.text : (line.words?.map((w) => w.text).join('') ?? '')}
 					{@const rest = !!line.blank}
 					{@const romanized = !rest && showRoma && !!line.roma}
-					<div class="line" class:blank={rest} class:singing={synced && i === voice} class:unlit={synced && i !== voice} class:romanized class:past-blank={manual === null && i < cutoff} class:spent={rest && lyricMode === 'scroll' && manual === null && i < current - 1}>
+					<div class="line" data-side={i < current ? 'above' : i > current ? 'below' : 'active'} class:blank={rest} class:singing={synced && i === voice} class:unlit={synced && i !== voice} class:romanized class:past-blank={manual === null && i < cutoff} class:spent={rest && lyricMode !== 'single' && manual === null && i < current - 1}>
+						<div class="line-body">
 							{#if romanized}
 								<p class="sub roma" in:reveal={{ open: true }} out:reveal={{ open: false }}>{@render boxes(line.roma ?? '', 80, lit)}</p>
 							{/if}
 							<p class="text">
 								{#if rest}
-									{@const counts = lyricMode === 'scroll' && !!lines[i + 1] && lines[i + 1].t - line.t >= COUNTDOWN_MIN_BLANK_MS}
+									{@const counts = lyricMode !== 'single' && !!lines[i + 1] && lines[i + 1].t - line.t >= COUNTDOWN_MIN_BLANK_MS}
 									<!-- the active blank shows the countdown; once the next line takes over it fades back
 									     to the note and stays for one more line change, so the new active line is not left at the top -->
 									{@const dots = counts && i === current ? countdownDots(lines[i + 1].t, elapsedMs) : 0}
@@ -1098,6 +1133,7 @@
 							{#if !rest && showTr && line.tr}
 								<p class="sub tr" in:reveal={{ open: true }} out:reveal={{ open: false }}>{@render boxes(line.tr, 80 + ROW * (romanized ? 2 : 1), lit)}</p>
 							{/if}
+						</div>
 					</div>
 				{/each}
 	</div>

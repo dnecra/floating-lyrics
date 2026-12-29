@@ -10,7 +10,7 @@
 	import LyricDeck from '#lib/LyricDeck.svelte';
 	import { server } from '#lib/connection.svelte.ts';
 	import { isTauriWebview } from '#lib/platform.ts';
-	import { FONT_WEIGHTS, settings } from '#lyrics/settings.svelte.ts';
+	import { FONT_FAMILY_CSS, FONT_FAMILY_TRACKING, FONT_WEIGHTS, settings } from '#lyrics/settings.svelte.ts';
 	import { themeColors } from '#lyrics/theme.svelte.ts';
 	import { attachWheelResize } from '#lyrics/wheel.ts';
 
@@ -50,18 +50,37 @@
 		void tauriInvoke('close_lyric_control');
 	};
 
-	// 3-second startup greeting inside SongInfo on every page load.
+	// 3-second startup tip inside SongInfo on page load, ONLY when no media is
+	// currently playing on SMTC. Picks a random tip different from the previous load.
 	const INTRO_MS = 3000;
-	let introActive = $state(true);
-
-	const timeGreeting = () => {
-		const hour = new Date().getHours();
-		if (hour >= 5 && hour < 12) return 'Good morning!';
-		if (hour >= 12 && hour < 17) return 'Good afternoon!';
-		if (hour >= 17 && hour < 21) return 'Good evening!';
-		return 'Good night!';
-	};
-	let introTitle = $state('Good morning!');
+	const INTRO_PROBE_MS = 500;
+	const LAST_TIP_KEY = 'floatingLyricsLastTip';
+	const INTRO_TIPS: readonly { artist: string; album: string }[] = [
+		{ artist: 'You can change font size by scrolling!', album: 'press Alt+Shift+F' },
+		{ artist: 'You can toggle lyric controls from tray menu!', album: 'check Tray Menu' },
+		{ artist: 'Save some CPU usage by disabling Blur & Fancy Animation', album: 'check Tray Menu' },
+		{ artist: 'You can customize lyric display to match your preference!', album: 'press Alt+Shift+F' },
+		{ artist: 'Lyrics not correct?, you can change it!', album: 'check Tray Menu' },
+		{ artist: 'Dont like the karaoke lines? you can disable it!', album: 'check Tray Menu' }
+	];
+	function pickRandomTip(): { artist: string; album: string } {
+		let last = -1;
+		try {
+			const stored = Number(localStorage.getItem(LAST_TIP_KEY));
+			if (Number.isInteger(stored)) last = stored;
+		} catch {}
+		const choices = INTRO_TIPS.map((_, i) => i).filter((i) => i !== last);
+		const pool = choices.length ? choices : [0];
+		const chosen = pool[Math.floor(Math.random() * pool.length)];
+		try {
+			localStorage.setItem(LAST_TIP_KEY, String(chosen));
+		} catch {}
+		return INTRO_TIPS[chosen];
+	}
+	let introTip = $state<{ artist: string; album: string }>(INTRO_TIPS[0]);
+	let introPhase = $state<'pending' | 'showing' | 'done'>('pending');
+	let introProbeTimedOut = $state(false);
+	const introActive = $derived(introPhase === 'showing');
 
 	// Manual pause (tray toggle / console helpers) is kept strictly separate from
 	// playback-driven hiding so pausing/resuming a song never leaves the tray
@@ -83,10 +102,10 @@
 	onMount(() => {
 		embedded = isTauriWebview();
 		document.documentElement.classList.toggle('embedded', embedded);
-		introTitle = timeGreeting();
-		const introTimer = setTimeout(() => {
-			introActive = false;
-		}, INTRO_MS);
+		introTip = pickRandomTip();
+		const introProbeTimer = setTimeout(() => {
+			introProbeTimedOut = true;
+		}, INTRO_PROBE_MS);
 
 		// Console controls hide the complete page body without unmounting Svelte.
 		const body = document.body;
@@ -136,16 +155,25 @@
 			console.log(`Word sync: ${settings.karaoke ? 'ON' : 'OFF'}`);
 			return settings.karaoke;
 		};
+		const toggleAlbumName = (force?: boolean) => {
+			settings.showAlbum = force ?? !settings.showAlbum;
+			console.log(`Album name: ${settings.showAlbum ? 'ON' : 'OFF'}`);
+			return settings.showAlbum;
+		};
 		const consoleVisuals = window as Window & {
 			toggleBlur?: typeof toggleBlur;
 			toggleFancy?: typeof toggleFancy;
 			toggleWordSync?: typeof toggleWordSync;
 			__isWordSyncEnabled?: () => boolean;
+			toggleAlbumName?: typeof toggleAlbumName;
+			__isAlbumNameEnabled?: () => boolean;
 		};
 		consoleVisuals.toggleBlur = toggleBlur;
 		consoleVisuals.toggleFancy = toggleFancy;
 		consoleVisuals.toggleWordSync = toggleWordSync;
 		consoleVisuals.__isWordSyncEnabled = () => settings.karaoke;
+		consoleVisuals.toggleAlbumName = toggleAlbumName;
+		consoleVisuals.__isAlbumNameEnabled = () => settings.showAlbum;
 
 		// Alt+Shift+F is the wrapper's "hand the mouse back" hold: keep the
 		// controls open while it is held. The wrapper polls the same combo (it
@@ -228,12 +256,46 @@
 			if (consoleVisuals.toggleFancy === toggleFancy) delete consoleVisuals.toggleFancy;
 			if (consoleVisuals.toggleWordSync === toggleWordSync) delete consoleVisuals.toggleWordSync;
 			delete consoleVisuals.__isWordSyncEnabled;
+			if (consoleVisuals.toggleAlbumName === toggleAlbumName) delete consoleVisuals.toggleAlbumName;
+			delete consoleVisuals.__isAlbumNameEnabled;
 			root.classList.remove('dev-no-blur', 'dev-no-fancy');
 			detachWheel();
-			clearTimeout(introTimer);
+			clearTimeout(introProbeTimer);
 			clearTimeout(unreachable);
 			disconnectServer();
 		};
+	});
+
+	// Decide once on page load whether to show the startup tip:
+	// - If media is already playing on SMTC, skip the tip completely.
+	// - If the server greeting arrives (or connection fails/times out) with no
+	//   media playing, show the random tip for INTRO_MS, and dismiss it early if
+	//   media starts playing in the meantime.
+	$effect(() => {
+		const playingNow = server.playbackKnown && !server.paused;
+		if (introPhase === 'pending') {
+			if (playingNow) {
+				introPhase = 'done';
+				return;
+			}
+			const noMediaKnown =
+				(server.playbackKnown && server.paused) ||
+				server.greetingReceived ||
+				server.status === 'closed' ||
+				introProbeTimedOut;
+			if (noMediaKnown) {
+				introPhase = 'showing';
+			}
+		} else if (introPhase === 'showing' && playingNow) {
+			introPhase = 'done';
+		}
+	});
+	$effect(() => {
+		if (introPhase !== 'showing') return;
+		const timer = setTimeout(() => {
+			introPhase = 'done';
+		}, INTRO_MS);
+		return () => clearTimeout(timer);
 	});
 
 	const lines = $derived(server.lines);
@@ -250,7 +312,7 @@
 				? false
 				: !initialWaitTimedOut
 	);
-	const windowHidden = $derived(!holdControls && !introActive && (manualHidden || playbackHidden));
+	const windowHidden = $derived(!holdControls && introPhase === 'done' && (manualHidden || playbackHidden));
 
 	$effect(() => {
 		document.body.classList.toggle('lyrics-window-hidden', windowHidden);
@@ -270,7 +332,8 @@
 	);
 	const colors = $derived(themeColors(settings.colorTheme, server.coverSeed));
 	const weight = $derived(FONT_WEIGHTS[settings.fontWeightPreset]);
-	const fontCssFamily = $derived(settings.fontFamily === 'geist-mono' ? '\'Geist Mono\', monospace' : '\'Inter Tight Variable\', sans-serif');
+	const fontCssFamily = $derived(FONT_FAMILY_CSS[settings.fontFamily]);
+	const fontTracking = $derived(FONT_FAMILY_TRACKING[settings.fontFamily]);
 	// The controls and the song info share one slot at the bottom: while the
 	// controls are up, the song info steps aside.
 	let controlsOpen = $state(false);
@@ -293,6 +356,7 @@
 		settings.width;
 		settings.fontSize;
 		settings.karaoke;
+		settings.showAlbum;
 		settings.lyricMode;
 		settings.lyricAnimation;
 		untrack(() => settings.scheduleSave());
@@ -313,6 +377,7 @@
 	data-controls-open={controlsOpen || holdControls}
 	style:--z={settings.zoom}
 	style:--lyric-font={fontCssFamily}
+	style:--lyric-tracking={fontTracking}
 	style:--line-weight={weight.main}
 	style:--line-translation-weight={weight.translation}
 	style:--ink={colors.ink}
@@ -355,7 +420,8 @@
 			place={settings.position}
 			vpos={settings.verticalPosition}
 			away={controlsOpen}
-			intro={introActive ? { title: introTitle, artist: 'Floating Lyrics', album: 'Press Alt+Shift+F to open lyric control' } : null}
+			showAlbum={settings.showAlbum}
+			intro={introActive ? { title: 'Tips!', artist: introTip.artist, album: introTip.album } : null}
 		/>
 
 		<LyricControl

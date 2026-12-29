@@ -14,7 +14,9 @@ jobs:
         include:
           - os: windows-latest
             platform: windows
-          - os: macos-latest
+          # Intel image: macos-latest is arm64 and can sit queued indefinitely
+          # on GitHub's hosted macOS arm64 capacity.
+          - os: macos-15-intel
             platform: macos
           - os: ubuntu-latest
             platform: linux

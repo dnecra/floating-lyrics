@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Geist+Mono:wght@100..900&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Geist+Mono:wght@100..900&family=Momo+Trust+Display&family=Nunito:ital,wght@0,200..1000;1,200..1000&family=Plus+Jakarta+Sans:ital,wght@0,200..800;1,200..800&display=swap');
 
 :root {
 	--bg: #050505;
@@ -149,6 +149,16 @@ body.lyrics-window-hidden {
 	grid-area: 1 / 1; position: relative; justify-self: center;
 	height: 100%; min-height: 0; min-width: min(160px, 100%);
 }
+/* Give .lyric-container extra horizontal border-box bleed while keeping its
+   content-box identical to .width-guide, so negative optical edge margins and
+   word glows stay strictly inside the vertical feather mask (no unmasked strips
+   leaking past the left/right edge). */
+.deck > .lyric-container {
+	--mask-bleed: 32px;
+	box-sizing: content-box;
+	padding-inline: var(--mask-bleed);
+	margin-inline: calc(var(--mask-bleed) * -1);
+}
 .window[data-pos='left'] :is(.lyric-container, .width-guide) { justify-self: start; }
 .window[data-pos='right'] :is(.lyric-container, .width-guide) { justify-self: end; }
 /* lines never paint above or below the column; sideways stays open so glows are not cut */
@@ -168,9 +178,7 @@ body.lyrics-window-hidden {
 	mask-image: linear-gradient(to bottom,
 		transparent var(--feather-a), rgba(0, 0, 0, 0.4) calc(var(--feather-a) + var(--feather-tail, 0px)), #000 var(--feather-b),
 		#000 var(--feather-c), rgba(0, 0, 0, 0.4) calc(var(--feather-d) - var(--feather-tail, 0px)), transparent var(--feather-d));
-	/* tiled sideways and unclipped, so glows that spill past the column are not cut */
-	mask-repeat: repeat-x;
-	mask-clip: no-clip;
+	mask-repeat: no-repeat;
 }
 .lyric-container.settled {
 	transition:
@@ -178,6 +186,9 @@ body.lyrics-window-hidden {
 		--feather-b 0.55s cubic-bezier(0.22, 1, 0.36, 1),
 		--feather-c 0.55s cubic-bezier(0.22, 1, 0.36, 1),
 		--feather-d 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.lyric-container.focus.settled {
+	transition-duration: 0.9s;
 }
 
 .window > .song-info,
@@ -193,6 +204,7 @@ body.lyrics-window-hidden {
 
 .line {
 	font-family: var(--lyric-font, 'Inter Tight Variable'), sans-serif;
+	letter-spacing: var(--lyric-tracking, normal);
 	position: relative;
 	margin-bottom: max(8px, calc(var(--line-gap) * var(--z, 1)));
 	transform: translateY(600px); opacity: 0;
@@ -204,9 +216,13 @@ body.lyrics-window-hidden {
 /* every line is painted; only those around the active one get their own layer */
 .line.near { will-change: transform; }
 .line {
-	display: flex; flex-direction: column; gap: var(--subline-gap);
 	filter: blur(var(--line-inactive-blur)) brightness(var(--line-inactive-brightness));
 	transition: opacity 0.45s ease, filter 0.45s ease;
+}
+.line-body {
+	display: flex;
+	flex-direction: column;
+	gap: var(--subline-gap);
 }
 /* Lyrics.svelte sets data-look; 'far' lines keep the opacity: 0 above */
 .line[data-look='near'] { opacity: var(--line-inactive-opacity); }
@@ -220,18 +236,61 @@ body.lyrics-window-hidden {
 /* during a seek, show the lines scrolling past, unblurred (cheaper to paint) */
 .lyric-region.travelling .line:not([data-look='active']) { filter: blur(0px) brightness(var(--line-inactive-brightness)); }
 .lyric-region.travelling .line[data-look='far'] { opacity: var(--line-inactive-opacity); transition-duration: 0.15s; }
+/* focus mode (Apple Music style): scale `.line-body` as one single group (never `.line`,
+   whose `transform: translateY(S)` owns scroll position, and never individual `<p>` rows,
+   which would pull romaji/original/translation apart). Anchoring `above` lines to `bottom`
+   and `below`/`active` lines to `top` keeps scaled multi-row inactive lines hugging the
+   active line with zero extra gap and zero origin jump during transitions. */
+.lyric-container.focus .line {
+	transition: opacity 0.65s ease, filter 0.65s ease;
+}
+.lyric-container.focus .line[data-look='active'],
+.lyric-container.focus .line.singing {
+	transition-duration: 0.75s, 0.45s;
+}
+.lyric-container.focus .line > .line-body {
+	--fx: 50%;
+	--fy: 0%;
+	scale: 0.56;
+	transform-origin: var(--fx) var(--fy);
+	transition: opacity 0.65s ease, scale 0.9s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.window[data-pos='left'] .lyric-container.focus .line > .line-body { --fx: 0%; }
+.window[data-pos='right'] .lyric-container.focus .line > .line-body { --fx: 100%; }
+.lyric-container.focus .line[data-side='above'] > .line-body { --fy: 100%; }
+.lyric-container.focus .line[data-look='active'] > .line-body,
+.lyric-container.focus .line.singing > .line-body {
+	scale: 1;
+}
+.lyric-container.focus .line[data-look='browsing'] > .line-body {
+	--fy: 50%;
+	scale: 0.75;
+}
+.lyric-container.focus .line.past-blank > .line-body { transition-duration: 2s, 0.9s; }
+.lyric-container.focus .line.spent > .line-body { transition-duration: 0.6s, 0.9s; }
 /* single mode shows one line resting on the bottom edge: no mask or clipping, so nothing
    under it (descenders, glow, text background) is cut. The new line starts fading in once it has risen a bit. */
 .lyric-container.single { overflow: visible; mask-image: none; }
 .single .line[data-look='active'] { transition-delay: 0s; }
-/* Switching scroll/single layout is a simple fade: no morphing, sliding, or filter animation. */
-.lyric-container.mode-changing .line { transition: opacity 0.24s ease !important; transition-delay: 0s !important; filter: none !important; }
+/* Switching scroll/focus/single layout is a simple fade: no morphing, sliding, or filter animation. */
+.lyric-container.mode-changing .line,
+.lyric-container.mode-changing .line > .line-body { transition: opacity 0.24s ease !important; transition-delay: 0s !important; filter: none !important; }
 .lyric-region.entering .line {
 	font-family: var(--lyric-font, 'Inter Tight Variable'), sans-serif; transition-duration: 1.8s; transition-delay: var(--enter-delay, 0s); }
-@media (prefers-reduced-motion: reduce) { .lyric-region .line {
-	font-family: var(--lyric-font, 'Inter Tight Variable'), sans-serif; transition: none; } }
+@media (prefers-reduced-motion: reduce) {
+	.lyric-region .line,
+	.lyric-container.focus .line > .line-body {
+		font-family: var(--lyric-font, 'Inter Tight Variable'), sans-serif; transition: none;
+	}
+}
 
 .text { font-size: calc(1em * var(--fit, 1)); font-weight: inherit; line-height: inherit; text-wrap: balance; }
+/* Optical edge alignment: pull each lyric row outward by its own `--text-bg-inset`
+   (`0.15em` in that row's font size) so the actual letters—main, romaji, original,
+   translation, ♪, and countdown dots—align flush with `.song-info` rather than the
+   outer edge of the word background box. */
+.window[data-pos='left'] .line-body > p { margin-left: calc(var(--text-bg-inset) * -1); }
+.window[data-pos='right'] .line-body > p { margin-right: calc(var(--text-bg-inset) * -1); }
 
 /* romanized + translated rows: italic, sized like the legacy client */
 .sub {
@@ -340,7 +399,7 @@ body.lyrics-window-hidden {
 .joined .word:not(:last-child), .joined .word:not(:last-child) .glow { padding-right: 0; }
 .joined .word:not(:first-child)::before { border-top-left-radius: 0; border-bottom-left-radius: 0; }
 .joined .word:not(:last-child)::before { border-top-right-radius: 0; border-bottom-right-radius: 0; }
-.line .word.note { font-size: 0.5em; line-height: 1; }
+.line .word.note { font-size: 0.5em; line-height: 1; padding-inline: calc(var(--text-bg-inset) * 2); }
 /* Tightly center blank/interlude lines so `♪` and countdown dots have identical
    visual spacing against `.song-info` in both top and bottom positions. */
 .line.blank .text {
@@ -409,7 +468,8 @@ html.dev-no-fancy .ambient-bg .grain {
 html.dev-no-fancy .lyric-container.settled {
 	transition: none !important;
 }
-html.dev-no-fancy .line {
+html.dev-no-fancy .line,
+html.dev-no-fancy .lyric-container.focus .line > .line-body {
 	transition-property: opacity !important;
 }
 html.dev-no-fancy .word {
