@@ -1,3 +1,4 @@
+
 # Floating Lyrics
 
 [![Latest Release](https://img.shields.io/github/v/release/dnecra/floating-lyrics?style=flat-square)](https://github.com/dnecra/floating-lyrics/releases/latest)
@@ -5,34 +6,36 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/dnecra/floating-lyrics/ci.yml?label=CI&style=flat-square)](https://github.com/dnecra/floating-lyrics/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](Cargo.toml)
 
-A lightweight, transparent, always-on-top **word-synced floating lyrics overlay** for **Windows, macOS, and Linux**.
+A lightweight, **floating lyrics overlay** for **Windows, macOS, and Linux**.
 
-Play music in **Spotify, YouTube Music, Apple Music, your browser, VLC, or almost any media player** — Floating Lyrics automatically detects your song, fetches word-by-word synced lyrics, and floats them cleanly over your desktop without getting in your way.
+Play music in **Spotify, YouTube Music, Apple Music, or almost any media player** — Floating Lyrics automatically detects your song, fetches word-by-word synced lyrics, and floats them cleanly over your desktop without getting in your way.
 
 ---
 
 ## Download & Install
 
-Grab the installer for your OS from the **[Latest Release](https://github.com/dnecra/floating-lyrics/releases/latest)**.  
+Grab the installer from the **[Latest Release](https://github.com/dnecra/floating-lyrics/releases/latest)**.  
 You don't need to download the server separately — the desktop app automatically downloads, starts, and updates the matching lyrics server in the background.
 
 ### Windows
 1. Download the **`Floating Lyrics_*_x64-setup.exe`** installer.
-2. Run it and launch **Floating Lyrics** — it appears in your system tray and works with any Windows media player (Spotify, YouTube Music, Chrome, Edge, Apple Music, foobar2000, VLC, etc.).
+2. Run it and launch **Floating Lyrics** — it appears in your system tray and works with any Windows media player (Spotify, YouTube Music, Chrome, Apple Music, etc.).
 
-### macOS (Apple Silicon & Intel)
+### Linux
+1. Download the **`.AppImage`** (universal) or **`.deb`** (Ubuntu/Debian) package.
+2. Launch **Floating Lyrics** — it works automatically with any MPRIS-compatible player.
+   - *Wayland note:* Click-through, global shortcuts, and hide-on-hover work best on **X11 / XWayland**. On pure Wayland, you can still control everything from the system tray (**Lyric Control**).
+
+### macOS (Apple Silicon & Intel) [UNTESTED]
 1. Download the **`.dmg`** installer and drag **Floating Lyrics** into **Applications**.
 2. Open it from Applications — it runs quietly in your menu bar (no Dock clutter).
    - *First launch note:* Since the app is not notarized by Apple, macOS may warn about an unidentified developer. Go to **System Settings → Privacy & Security → Open Anyway** (or run `xattr -cr "/Applications/Floating Lyrics.app"`).
 3. **Supported players:** Works out of the box with **Spotify**, **Apple Music**, and **Swinsian**.  
    - Want lyrics for **browsers** (YouTube Music in Chrome/Safari/Arc/Firefox), **Tidal**, **Cider**, or **every macOS player**? Install [`media-control`](https://github.com/ungive/media-control) once via Homebrew (`brew install media-control`) — Floating Lyrics will automatically use it.
 
-### Linux
-1. Download the **`.AppImage`** (universal) or **`.deb`** (Ubuntu/Debian) package.
-2. Launch **Floating Lyrics** — it works automatically with any MPRIS-compatible player (**Spotify, Firefox, Chrome/Chromium, Brave, VLC, mpv, Rhythmbox, Cider, Tidal, Elisa**, etc.).
-   - *Wayland note:* Click-through, global shortcuts, and hide-on-hover work best on **X11 / XWayland**. On pure Wayland, you can still control everything from the system tray (**Lyric Control**).
-
 ---
+
+
 
 ## Features
 
