@@ -129,7 +129,19 @@ pub fn prepare(window: &WebviewWindow) {
             }
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        // tao's cursor-ignore request unwraps the GTK window's `GdkWindow`,
+        // which does not exist until the widget is realized. The overlay is
+        // created hidden, so realize it now without mapping it; startup
+        // click-through requests queued before the event loop runs then find
+        // a valid GDK window.
+        use gtk::prelude::WidgetExt;
+        if let Ok(gtk_window) = window.gtk_window() {
+            gtk_window.realize();
+        }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = window;
     }
