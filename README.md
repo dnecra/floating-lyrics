@@ -8,8 +8,6 @@
 
 A lightweight, **floating lyrics overlay** for **Windows**.
 
-> Separated Linux and macOS platform code (server & desktop) is archived under [`platforms/`](platforms/) for independent builds against the shared [`client/`](client/).
-
 Play music in **Spotify, YouTube Music, Apple Music, or almost any media player** — Floating Lyrics automatically detects your song, fetches word-by-word synced lyrics, and floats them cleanly over your desktop without getting in your way.
 
 ---
@@ -33,14 +31,14 @@ You don't need to download the server separately — the desktop app automatical
 - **Stays Out of Your Way** — Transparent, borderless, click-through overlay that automatically fades out when your mouse hovers over the lyrics and hides behind fullscreen games/videos.
 - **Romanization & Smart Translation** — Built-in romanization for **Japanese**, **Chinese**, and **Korean** songs, plus automatic translation for non-English lines.
 - **One-Click Lyric Switching** — Got the wrong version of a song? Click **Change lyrics** in the tray to cycle to another match instantly.
-- **Auto-Updating Server** — The desktop app automatically fetches and applies server updates for your OS in the background.
+- **Auto-Updating Server** — The desktop app automatically fetches and applies server updates in the background.
 - **View on Any Device** — Open the address shown in the tray (`http://<your-ip>:1312/lyrics/`) from your phone, tablet, or second screen on the same Wi-Fi.
 
 ---
 
 ## Controls & Shortcuts
 
-Everything is accessible from the **system tray / menu bar icon**:
+Everything is accessible from the **system tray icon**:
 
 | Action | How |
 |---|---|
@@ -76,7 +74,7 @@ Media Player (Spotify, Browser, Apple Music, VLC, etc.)
    │
    ▼  Windows SMTC
 floating-lyrics-server (Rust + axum, port 1312)
-   ├── lyrics-smtc         ──► Cross-platform media session detection & artwork
+   ├── lyrics-smtc         ──► Windows SMTC media session detection & artwork
    ├── lyrics-core         ──► lrc.red / LRCLIB fetch, matching, caching & pipeline
    ├── lyrics-romanization ──► Language detection + ja / zh / ko romanization
    ├── lyrics-api          ──► REST routes & album art image proxy
@@ -90,7 +88,6 @@ Floating Lyrics Desktop (Tauri 2 overlay) or any Web Browser
 
 - `crates/lyric-server` — Single-binary Rust HTTP/WebSocket server (embeds `client/` at build time)
 - `crates/lyrics-smtc` — Windows SMTC media source (`windows.rs`, plus `replay`/`mock`/`stub`)
-- `platforms/` — Separated Linux and macOS server & desktop code for independent builds against `client/`
 - `crates/lyrics-core` — LRC parsing, track matching, providers, caches, and pipeline
 - `crates/lyrics-romanization` — Language detection (`lingua`) and Japanese/Chinese/Korean romanization
 - `crates/lyrics-api` — Shared axum routes and image proxy
@@ -120,7 +117,7 @@ cargo tauri build
 |---|---|---|
 | `PORT` | `1312` | HTTP/WebSocket server port |
 | `HOST` | `0.0.0.0` | Network interface to bind to |
-| `LYRICS_DIR` | `C:/tmp/lyrics` *(Windows)* / `<temp>/lyrics` *(Unix)* | Disk cache directory |
+| `LYRICS_DIR` | `C:/tmp/lyrics` | Disk cache directory |
 | `SMTC_SOURCE` | *(platform default)* | Override with `replay:<file.ndjson>`, `mock`, or `stub` |
 | `IMAGE_PROXY_BLOCK_PRIVATE` | unset | Set to `1` to block private IPs in `/api/v1/image-proxy` |
 
@@ -139,7 +136,7 @@ cargo tauri build
 
 ### Releases
 
-Pushing a version tag (`v*`, e.g. `git tag v2.2.0 && git push origin v2.2.0`) or running **Actions → Release** triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds and publishes all platform server binaries and desktop installers together in a single GitHub Release so every OS's auto-updater finds its matching server binary automatically.
+Pushing a version tag (`v*`, e.g. `git tag v2.2.0 && git push origin v2.2.0`) or running **Actions → Release** triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds and publishes the Windows server binary and desktop installer together in a single GitHub Release so the auto-updater finds the matching server binary automatically.
 
 </details>
 
