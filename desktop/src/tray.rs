@@ -9,7 +9,7 @@ use tauri::{
 };
 use tauri_plugin_opener::OpenerExt;
 
-use crate::{candidate, hover, server};
+use crate::{candidate, hover, server, updater};
 
 pub const TRAY_ID: &str = "main";
 
@@ -17,6 +17,7 @@ pub const TRAY_ID: &str = "main";
 /// unrelated items or spawn polling threads.
 pub struct TrayHandles {
     pub status: MenuItem<tauri::Wry>,
+    pub client_update: MenuItem<tauri::Wry>,
     pub local_ipv4: MenuItem<tauri::Wry>,
     pub monitors: Vec<CheckMenuItem<tauri::Wry>>,
     pub always_on_top: CheckMenuItem<tauri::Wry>,
@@ -37,6 +38,14 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
         "server_status",
         status_text,
         status_enabled,
+        None::<&str>,
+    )?;
+    let (client_text, client_enabled) = client_update_descriptor(&updater::status());
+    let client_update = MenuItem::with_id(
+        app,
+        "client_update",
+        client_text,
+        client_enabled,
         None::<&str>,
     )?;
     let status_separator = PredefinedMenuItem::separator(app)?;
@@ -174,6 +183,7 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
     let menu = {
         let mut items: Vec<&dyn IsMenuItem<_>> = vec![
             &status,
+            &client_update,
             &status_separator,
             &local_ipv4,
             &local_ipv4_separator,
@@ -210,6 +220,7 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
 
     app.manage(TrayHandles {
         status,
+        client_update,
         local_ipv4,
         monitors,
         always_on_top,
@@ -340,6 +351,12 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                 }
             },
         ),
+        "client_update" => {
+            if !updater::has_update() || updater::is_downloading() {
+                return;
+            }
+            updater::spawn_interactive_update(app.clone());
+        }
         "restart_app" => app.restart(),
         "server_status" | "restart_server" => {
             let app = app.clone();
@@ -347,6 +364,57 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
         }
         "quit" => app.exit(0),
         _ => {}
+    }
+}
+
+/// Pushes a client update status change straight into the tray item (zero polling).
+pub fn update_client_status(app: &AppHandle, status: &updater::Status) {
+    let Some(handles) = app.try_state::<TrayHandles>() else {
+        return;
+    };
+    let (text, enabled) = client_update_descriptor(status);
+    let text_changed = handles
+        .client_update
+        .text()
+        .map(|current| current != text)
+        .unwrap_or(true);
+    let enabled_changed = handles
+        .client_update
+        .is_enabled()
+        .map(|current| current != enabled)
+        .unwrap_or(true);
+    if text_changed {
+        let _ = handles.client_update.set_text(text);
+    }
+    if enabled_changed {
+        let _ = handles.client_update.set_enabled(enabled);
+    }
+}
+
+pub fn client_update_descriptor(status: &updater::Status) -> (String, bool) {
+    let current = if status.current_version.is_empty() {
+        env!("CARGO_PKG_VERSION")
+    } else {
+        status.current_version.as_str()
+    };
+    match status.phase {
+        updater::Phase::Downloading => (
+            match (status.available_version.as_deref(), status.download_percent) {
+                (Some(ver), Some(pct)) => format!("Downloading client v{ver}... {pct}%"),
+                (Some(ver), None) => format!("Downloading client v{ver}..."),
+                (None, Some(pct)) => format!("Downloading client update... {pct}%"),
+                (None, None) => "Downloading client update...".to_string(),
+            },
+            false,
+        ),
+        updater::Phase::Failed => match status.available_version.as_deref() {
+            Some(ver) => (format!("Update client to v{ver} (retry)"), true),
+            None => (format!("Client v{current}"), false),
+        },
+        updater::Phase::Idle => match status.available_version.as_deref() {
+            Some(ver) => (format!("Update client to v{ver}"), true),
+            None => (format!("Client v{current}"), false),
+        },
     }
 }
 

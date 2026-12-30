@@ -9,6 +9,8 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -91,6 +93,99 @@ struct UpdateState {
     last_attempted_at_secs: Option<u64>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Phase {
+    #[default]
+    Idle,
+    Downloading,
+    Failed,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Status {
+    pub current_version: String,
+    pub available_version: Option<String>,
+    pub download_percent: Option<u8>,
+    pub phase: Phase,
+}
+
+static INSTALLING: AtomicBool = AtomicBool::new(false);
+static STATUS_HOOK: Mutex<Option<Box<dyn Fn(&Status) + Send>>> = Mutex::new(None);
+static AVAILABLE_RELEASE: Mutex<Option<DesktopRelease>> = Mutex::new(None);
+static STATUS: Mutex<Status> = Mutex::new(Status {
+    current_version: String::new(),
+    available_version: None,
+    download_percent: None,
+    phase: Phase::Idle,
+});
+
+pub fn init_current_version(version: String) {
+    set_status(|s| s.current_version = version);
+}
+
+pub fn status() -> Status {
+    STATUS.lock().map(|s| s.clone()).unwrap_or_default()
+}
+
+pub fn has_update() -> bool {
+    AVAILABLE_RELEASE
+        .lock()
+        .map(|slot| slot.is_some())
+        .unwrap_or(false)
+}
+
+pub fn is_downloading() -> bool {
+    INSTALLING.load(Ordering::SeqCst)
+}
+
+pub fn set_status_hook(hook: impl Fn(&Status) + Send + 'static) {
+    if let Ok(mut slot) = STATUS_HOOK.lock() {
+        *slot = Some(Box::new(hook));
+    }
+    let snapshot = status();
+    notify_status(&snapshot);
+}
+
+fn notify_status(snapshot: &Status) {
+    if let Ok(slot) = STATUS_HOOK.lock()
+        && let Some(hook) = slot.as_ref()
+    {
+        hook(snapshot);
+    }
+}
+
+fn set_status(update: impl FnOnce(&mut Status)) {
+    let snapshot = {
+        let Ok(mut status) = STATUS.lock() else {
+            return;
+        };
+        update(&mut status);
+        status.clone()
+    };
+    notify_status(&snapshot);
+}
+
+fn record_available(release: &DesktopRelease) {
+    if let Ok(mut slot) = AVAILABLE_RELEASE.lock() {
+        *slot = Some(release.clone());
+    }
+    let version = format!("{}.{}.{}", release.version.0, release.version.1, release.version.2);
+    set_status(|s| {
+        s.available_version = Some(version);
+        if !INSTALLING.load(Ordering::SeqCst) {
+            s.phase = Phase::Idle;
+            s.download_percent = None;
+        }
+    });
+}
+
+fn set_failed() {
+    set_status(|s| {
+        s.phase = Phase::Failed;
+        s.download_percent = None;
+    });
+}
+
 /// Spawns a background check for a newer desktop client release.
 ///
 /// Skipped in debug builds (unless `FLOATING_LYRICS_FORCE_UPDATE_CHECK=1`) and
@@ -162,12 +257,26 @@ fn check_and_upgrade(
             data_dir,
             &format!("{} in retry cooldown; skipping auto-install", release.version),
         );
+        record_available(&release);
         tray::set_tooltip(
             app,
             &format!("Client update {} available", release.version),
         );
         return Ok(());
     }
+
+    // Surface the update in the tray immediately while prioritizing silent auto-update.
+    record_available(&release);
+    if INSTALLING.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    struct InstallGuard;
+    impl Drop for InstallGuard {
+        fn drop(&mut self) {
+            INSTALLING.store(false, Ordering::SeqCst);
+        }
+    }
+    let _guard = InstallGuard;
 
     log_line(
         data_dir,
@@ -176,11 +285,24 @@ fn check_and_upgrade(
             release.version, release.asset.name
         ),
     );
+    set_status(|s| {
+        s.phase = Phase::Downloading;
+        s.download_percent = Some(0);
+    });
     tray::set_tooltip(app, &format!("Downloading client update {}...", release.version));
-    let installer_path = download_installer(data_dir, &release.asset)?;
+    let installer_path = match download_installer(data_dir, &release.asset) {
+        Ok(path) => path,
+        Err(err) => {
+            set_failed();
+            return Err(err);
+        }
+    };
 
     tray::set_tooltip(app, &format!("Installing client update {}...", release.version));
-    spawn_silent_installer(&installer_path)?;
+    if let Err(err) = spawn_silent_installer(&installer_path) {
+        set_failed();
+        return Err(err);
+    }
 
     if etag.is_some() {
         state.etag = etag;
@@ -196,6 +318,78 @@ fn check_and_upgrade(
 
     app.exit(0);
     Ok(())
+}
+
+/// Triggered when the user clicks the tray's client update item.
+/// Downloads the NSIS installer (with live percentage in the tray) and opens
+/// it visibly for semi-manual installation, then exits so it can replace the app.
+pub fn spawn_interactive_update(app: AppHandle) {
+    let Some(release) = AVAILABLE_RELEASE.lock().ok().and_then(|s| s.clone()) else {
+        return;
+    };
+    if INSTALLING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+
+    std::thread::spawn(move || {
+        struct InstallGuard;
+        impl Drop for InstallGuard {
+            fn drop(&mut self) {
+                INSTALLING.store(false, Ordering::SeqCst);
+            }
+        }
+        let _guard = InstallGuard;
+
+        let Ok(data_dir) = app.path().app_data_dir() else {
+            set_failed();
+            tray::set_tooltip(&app, "Client update failed: app data dir unavailable");
+            return;
+        };
+
+        set_status(|s| {
+            s.phase = Phase::Downloading;
+            s.download_percent = Some(0);
+        });
+        tray::set_tooltip(
+            &app,
+            &format!("Downloading client update {}...", release.version),
+        );
+
+        let installer_path = match download_installer(&data_dir, &release.asset) {
+            Ok(path) => path,
+            Err(err) => {
+                log_line(&data_dir, &format!("manual download error: {err}"));
+                set_failed();
+                tray::set_tooltip(&app, &format!("Client update failed: {err}"));
+                return;
+            }
+        };
+
+        tray::set_tooltip(
+            &app,
+            &format!("Opening installer for {}...", release.version),
+        );
+        if let Err(err) = spawn_interactive_installer(&installer_path) {
+            log_line(&data_dir, &format!("manual launch error: {err}"));
+            set_failed();
+            tray::set_tooltip(&app, &format!("Client update failed: {err}"));
+            return;
+        }
+
+        let mut state = load_state(&data_dir);
+        state.last_attempted_tag = Some(release.tag.clone());
+        state.last_attempted_asset_id = Some(release.asset.id);
+        state.last_attempted_at_secs = Some(now_unix_secs());
+        save_state(&data_dir, &state);
+        log_line(
+            &data_dir,
+            &format!(
+                "launched interactive installer {}; exiting for upgrade",
+                installer_path.display()
+            ),
+        );
+        app.exit(0);
+    });
 }
 
 fn cleanup_old_installers(data_dir: &Path) {
@@ -408,6 +602,7 @@ fn download_installer_inner(asset: &ReleaseAsset, part: &Path) -> Result<(), Str
     let mut header = [0u8; 2];
     let mut header_len = 0usize;
     let mut written: u64 = 0;
+    let mut last_percent: Option<u8> = None;
     let mut buf = [0u8; 64 * 1024];
 
     loop {
@@ -429,6 +624,16 @@ fn download_installer_inner(asset: &ReleaseAsset, part: &Path) -> Result<(), Str
         hasher.update(&buf[..n]);
         file.write_all(&buf[..n])
             .map_err(|e| format!("failed writing {}: {e}", part.display()))?;
+        if asset.size > 0 {
+            let pct = ((written.saturating_mul(100)) / asset.size).min(100) as u8;
+            if last_percent != Some(pct) {
+                last_percent = Some(pct);
+                set_status(|s| {
+                    s.phase = Phase::Downloading;
+                    s.download_percent = Some(pct);
+                });
+            }
+        }
     }
     file.sync_all()
         .map_err(|e| format!("failed flushing {}: {e}", part.display()))?;
@@ -493,6 +698,31 @@ fn spawn_silent_installer(installer_path: &Path) -> Result<(), String> {
 #[cfg(not(windows))]
 fn spawn_silent_installer(_installer_path: &Path) -> Result<(), String> {
     Err("silent NSIS upgrades are only supported on Windows".to_string())
+}
+
+#[cfg(windows)]
+fn spawn_interactive_installer(installer_path: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+    // Shut down the managed lyrics server before upgrading so no child holds file locks.
+    server::shutdown();
+
+    // Launch visibly without `/S` so the user can step through the NSIS wizard.
+    Command::new(installer_path)
+        .args(["/UPDATE", "/R"])
+        .creation_flags(CREATE_NEW_PROCESS_GROUP)
+        .spawn()
+        .map_err(|e| format!("failed to launch installer {}: {e}", installer_path.display()))?;
+
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn spawn_interactive_installer(_installer_path: &Path) -> Result<(), String> {
+    Err("NSIS installer upgrades are only supported on Windows".to_string())
 }
 
 fn log_line(data_dir: &Path, message: &str) {

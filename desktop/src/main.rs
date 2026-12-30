@@ -255,6 +255,13 @@ fn main() {
                 push_download_loader(&status_handle, status);
             });
 
+            // Push client update status changes directly into the tray.
+            let client_status_handle = app.handle().clone();
+            updater::set_status_hook(move |status| {
+                tray::update_client_status(&client_status_handle, status);
+            });
+            updater::init_current_version(app.package_info().version.to_string());
+
             // Reload the page whenever a background update restarts the server.
             let reload_handle = app.handle().clone();
             server::set_restart_hook(move || go_live(&reload_handle));
