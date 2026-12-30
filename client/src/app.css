@@ -333,6 +333,11 @@ body.lyrics-window-hidden {
 .word.unsung {
 	opacity: 0.3;
 }
+/* Extra horizontal paint room for italic romanized glyphs clipped to text. */
+.sub .word.synced-word .word-fill {
+	padding-inline: 0.14em;
+	margin-inline: -0.14em;
+}
 /* lines not being sung; a little higher, because the whole line is already dimmed.
    `.synced-word` already renders unsung words at 30% ink inside `.word-fill`, so
    avoid double-dimming it (which would hide the upcoming active line's stagger

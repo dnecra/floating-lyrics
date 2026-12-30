@@ -119,6 +119,47 @@
 		}
 		return tokens;
 	}
+	// Maps a line's word-synced intervals onto its romanized row so both the
+	// romanized line and the original script sweep in sync during karaoke mode.
+	function romaTokens(
+		roma: string,
+		srcTokens: { text: string; word: boolean; t: number; end: number }[]
+	): { text: string; word: boolean; t: number; end: number }[] {
+		const out: { text: string; word: boolean; t: number; end: number }[] = [];
+		for (const part of roma.match(/\s+|[^\s]+/g) ?? []) {
+			out.push({ text: part, word: !/^\s+$/.test(part), t: 0, end: 0 });
+		}
+		const srcWords = srcTokens.filter((tok) => tok.word);
+		const romaWords = out.filter((tok) => tok.word);
+		if (!srcWords.length || !romaWords.length) return out;
+
+		const totalSrcChars = srcWords.reduce((sum, tok) => sum + Math.max(1, tok.text.length), 0);
+		const totalRomaChars = romaWords.reduce((sum, tok) => sum + Math.max(1, tok.text.length), 0);
+		const timeAt = (ratio: number): number => {
+			const target = Math.max(0, Math.min(1, ratio)) * totalSrcChars;
+			let acc = 0;
+			for (const tok of srcWords) {
+				const len = Math.max(1, tok.text.length);
+				if (target <= acc + len) {
+					const local = (target - acc) / len;
+					return tok.t + (tok.end - tok.t) * local;
+				}
+				acc += len;
+			}
+			return srcWords[srcWords.length - 1].end;
+		};
+
+		let acc = 0;
+		for (const tok of romaWords) {
+			const len = Math.max(1, tok.text.length);
+			const start = timeAt(acc / totalRomaChars);
+			acc += len;
+			const end = timeAt(acc / totalRomaChars);
+			tok.t = Math.round(start);
+			tok.end = Math.max(tok.t + 120, Math.round(end));
+		}
+		return out;
+	}
 	// Scripts written without spaces have no word to keep whole: they may wrap.
 	const LOOSE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u;
 	type Part = { text: string; t: number; end: number; k: number };
@@ -1104,7 +1145,7 @@
 	{#each list as word, w (w)}<span class="word" class:note={isNote(word.text)} class:loose={LOOSE.test(word.text)} data-delay={delay(w, list.length, start)}>{word.text}{#if on}<span class="glow" aria-hidden="true">{word.text}</span>{/if}</span>{word.space ? ' ' : ''}{/each}
 {/snippet}
 
-{#snippet chunk(part: Part, i: number, lit: boolean, count: number, romanized: boolean)}<span class="word synced-word" class:note={isNote(part.text)} class:loose={LOOSE.test(part.text)} data-start={part.t} data-end={part.end} data-delay={delay(part.k, count, romanized ? 80 + ROW : 80)} style:--fill={i < voice ? 1 : 0}><span class="word-fill">{part.text}</span>{#if lit}<span class="glow" aria-hidden="true">{part.text}</span>{/if}</span>{/snippet}
+{#snippet chunk(part: Part, i: number, lit: boolean, count: number, start: number)}<span class="word synced-word" class:note={isNote(part.text)} class:loose={LOOSE.test(part.text)} data-start={part.t} data-end={part.end} data-delay={delay(part.k, count, start)} style:--fill={i < voice ? 1 : 0}><span class="word-fill">{part.text}</span>{#if lit}<span class="glow" aria-hidden="true">{part.text}</span>{/if}</span>{/snippet}
 
 <svelte:document onvisibilitychange={syncVisibility} />
 <svelte:window onpointermove={pointermove} onpointerup={pointerend} onpointercancel={pointerend} />
@@ -1129,7 +1170,14 @@
 					<div class="line" data-side={i < current ? 'above' : i > current ? 'below' : 'active'} class:blank={rest} class:singing={synced && i === voice} class:unlit={synced && i !== voice} class:romanized class:past-blank={manual === null && i < cutoff} class:spent={rest && lyricMode !== 'single' && manual === null && i < current - 1}>
 						<div class="line-body">
 							{#if romanized}
-								<p class="sub roma" in:reveal={{ open: true }} out:reveal={{ open: false }}>{@render boxes(line.roma ?? '', 80, lit)}</p>
+								<p class="sub roma" in:reveal={{ open: true }} out:reveal={{ open: false }}>
+									{#if synced && line.words?.length}
+										{@const romaTimed = romaTokens(line.roma ?? '', timedTokens(line.words, lines[i + 1]?.t))}
+										{#each joinWords(romaTimed) as group, g (g)}{#if typeof group === 'string'}{group}{:else if group.length > 1}<span class="joined">{#each group as part (part.k)}{@render chunk(part, i, lit, romaTimed.length, 80)}{/each}</span>{:else}{@render chunk(group[0], i, lit, romaTimed.length, 80)}{/if}{/each}
+									{:else}
+										{@render boxes(line.roma ?? '', 80, lit)}
+									{/if}
+								</p>
 							{/if}
 							<p class="text">
 								{#if rest}
@@ -1145,7 +1193,7 @@
 									</span>
 								{:else if karaoke && line.words?.length}
 									{@const timed = timedTokens(line.words, lines[i + 1]?.t)}
-									{#each joinWords(timed) as group, g (g)}{#if typeof group === 'string'}{group}{:else if group.length > 1}<span class="joined">{#each group as part (part.k)}{@render chunk(part, i, lit, timed.length, romanized)}{/each}</span>{:else}{@render chunk(group[0], i, lit, timed.length, romanized)}{/if}{/each}
+									{#each joinWords(timed) as group, g (g)}{#if typeof group === 'string'}{group}{:else if group.length > 1}<span class="joined">{#each group as part (part.k)}{@render chunk(part, i, lit, timed.length, romanized ? 80 + ROW : 80)}{/each}</span>{:else}{@render chunk(group[0], i, lit, timed.length, romanized ? 80 + ROW : 80)}{/if}{/each}
 								{:else}
 									{@render boxes(text, romanized ? 80 + ROW : 80, lit)}
 								{/if}
