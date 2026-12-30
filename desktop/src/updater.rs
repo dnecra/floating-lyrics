@@ -34,6 +34,12 @@ const RETRY_COOLDOWN_SECS: u64 = 15 * 60;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct SemVer(u64, u64, u64);
 
+impl std::fmt::Display for SemVer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "v{}.{}.{}", self.0, self.1, self.2)
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct Release {
     tag_name: String,
@@ -140,12 +146,12 @@ fn check_and_upgrade(
     if is_in_retry_cooldown(&state, &release.tag, release.asset.id, now) {
         tray::set_tooltip(
             app,
-            &format!("Client update {} available", release.tag),
+            &format!("Client update {} available", release.version),
         );
         return Ok(());
     }
 
-    tray::set_tooltip(app, &format!("Downloading client update {}...", release.tag));
+    tray::set_tooltip(app, &format!("Downloading client update {}...", release.version));
     let installer_path = download_installer(data_dir, &release.asset)?;
 
     if etag.is_some() {
@@ -156,7 +162,7 @@ fn check_and_upgrade(
     state.last_attempted_at_secs = Some(now);
     save_state(data_dir, &state);
 
-    tray::set_tooltip(app, &format!("Installing client update {}...", release.tag));
+    tray::set_tooltip(app, &format!("Installing client update {}...", release.version));
     launch_silent_upgrade_and_exit(app, &installer_path)
 }
 
