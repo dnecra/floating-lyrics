@@ -119,7 +119,7 @@ jobs:
       with:
         tag_name: ${{ needs.build-desktop.outputs.tag }}
         target_commitish: ${{ github.sha }}
-        name: Desktop ${{ needs.build-desktop.outputs.tag }}
+        name: Desktop v${{ needs.build-desktop.outputs.version }}
         generate_release_notes: true
         make_latest: false
         fail_on_unmatched_files: true
