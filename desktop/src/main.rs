@@ -266,7 +266,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             hover::update_layout_container_bounds,
             tray::set_lyrics_window_hidden,
-            tray::close_lyric_control
+            tray::close_lyric_control,
+            tray::set_disable_hover_hide
         ])
         .build(tauri::generate_context!())
         .expect("error while building the application");

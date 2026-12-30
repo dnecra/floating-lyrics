@@ -18,6 +18,7 @@
     "core:default",
     "allow-update-layout-container-bounds",
     "allow-set-lyrics-window-hidden",
-    "allow-close-lyric-control"
+    "allow-close-lyric-control",
+    "allow-set-disable-hover-hide"
   ]
 }

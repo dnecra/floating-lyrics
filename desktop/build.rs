@@ -14,6 +14,7 @@ fn main() {
             "update_layout_container_bounds",
             "set_lyrics_window_hidden",
             "close_lyric_control",
+            "set_disable_hover_hide",
         ]),
     );
     tauri_build::try_build(attributes).expect("failed to run tauri-build");

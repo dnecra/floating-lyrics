@@ -72,8 +72,17 @@
 	const MIN = WIDTH_MIN;
 	const MAX = WIDTH_MAX;
 	const IDLE_TOUCH = 4000; // touch has no hover: the controls go away after this long without a touch
-	const PLACES: Place[] = ['left', 'middle', 'right'];
 	const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+	const ANCHOR_SPOTS: readonly { id: string; label: string; place: Place; vpos: VerticalPlace }[] = [
+		{ id: 'top-left', label: 'Top left', place: 'left', vpos: 'top' },
+		{ id: 'top-center', label: 'Top center', place: 'middle', vpos: 'top' },
+		{ id: 'top-right', label: 'Top right', place: 'right', vpos: 'top' },
+		{ id: 'middle-center', label: 'Middle center', place: 'middle', vpos: 'center' },
+		{ id: 'bottom-left', label: 'Bottom left', place: 'left', vpos: 'bottom' },
+		{ id: 'bottom-center', label: 'Bottom middle', place: 'middle', vpos: 'bottom' },
+		{ id: 'bottom-right', label: 'Bottom right', place: 'right', vpos: 'bottom' }
+	];
 
 	const ANIMATION_LABELS: Record<LyricAnimation, string> = {
 		bounce: 'word bounce',
@@ -87,11 +96,9 @@
 		solid: 'solid'
 	};
 
-	function cyclePlace() {
-		place = PLACES[(PLACES.indexOf(place) + 1) % PLACES.length];
-	}
-	function toggleVpos() {
-		vpos = vpos === 'bottom' ? 'top' : 'bottom';
+	function selectAnchor(nextPlace: Place, nextVpos: VerticalPlace) {
+		place = nextPlace;
+		vpos = nextVpos;
 	}
 	function clampWidth(value: number) {
 		return Math.round(limitWidth(value));
@@ -154,7 +161,7 @@
 	// to the buttons counts too, so the pointer can travel there without losing them.
 	const REACH = 24; // px of slack around the region
 	function overRegion(e: PointerEvent): boolean {
-		if (e.target instanceof Element && e.target.closest('.ctl-item, .lyric-control-close, .edge, .font-rail')) return true;
+		if (e.target instanceof Element && e.target.closest('.ctl-item, .lyric-control-close, .edge, .font-rail, .anchor-btn')) return true;
 		const region = document.querySelector<HTMLElement>('.deck:not([inert]) .lyric-region');
 		const box = region?.getBoundingClientRect();
 		let area: { left: number; right: number; top: number; bottom: number };
@@ -185,7 +192,12 @@
 			left = Math.min(left, items[0]?.getBoundingClientRect().left ?? left);
 			right = Math.max(right, items[items.length - 1]?.getBoundingClientRect().right ?? right);
 			if (vpos === 'top') top = 0;
-			else bottom = window.innerHeight;
+			else if (vpos === 'bottom') bottom = window.innerHeight;
+			else {
+				const barBox = bar.getBoundingClientRect();
+				top = Math.min(top, barBox.top);
+				bottom = Math.max(bottom, barBox.bottom);
+			}
 		}
 		return e.clientX >= left - REACH && e.clientX <= right + REACH && e.clientY >= top - REACH && e.clientY <= bottom + REACH;
 	}
@@ -390,32 +402,6 @@
 		{@render closeButton()}
 	{/if}
 
-	<!-- Horizontal Position: 3 sleek alignment bars -->
-	<button class="ctl-item" type="button" onclick={cyclePlace} aria-label={`Horizontal position: ${place}`}>
-		<svg viewBox="0 0 20 20" aria-hidden="true">
-			{#if place === 'left'}
-				<rect x="3" y="3" width="14" height="14" rx="3" class="dim" /><path d="M7 7v6" />
-			{:else if place === 'right'}
-				<rect x="3" y="3" width="14" height="14" rx="3" class="dim" /><path d="M13 7v6" />
-			{:else}
-				<rect x="3" y="3" width="14" height="14" rx="3" class="dim" /><path d="M10 7v6" />
-			{/if}
-		</svg>
-		<span class="label">Position · {place}</span>
-	</button>
-
-	<!-- Vertical Position: top vs bottom dock anchor -->
-	<button class="ctl-item" type="button" onclick={toggleVpos} aria-label={`Vertical position: ${vpos}`}>
-		<svg viewBox="0 0 20 20" aria-hidden="true">
-			{#if vpos === 'top'}
-				<rect x="3" y="3" width="14" height="14" rx="3" class="dim" /><path d="M7 7h6" />
-			{:else}
-				<rect x="3" y="3" width="14" height="14" rx="3" class="dim" /><path d="M7 13h6" />
-			{/if}
-		</svg>
-		<span class="label">Anchor · {vpos}</span>
-	</button>
-
 	<!-- Lyric Mode: scroll / focus (Apple Music scale) / single spotlight line -->
 	<button class="ctl-item" type="button" onclick={() => (lyricMode = nextInCycle(LYRIC_MODES, lyricMode))} aria-label={`Lyric mode: ${lyricMode}`}>
 		<svg viewBox="0 0 20 20" aria-hidden="true">
@@ -528,8 +514,47 @@
 	{/if}
 </div>
 
+<!-- 7 feathered black circles anchored at each spot: the active spot grows to
+     frame the lyrics, and shrinks back to a button halo when leaving. -->
+<div
+	class="anchor-backdrops"
+	data-visible={open || forceVisible}
+	aria-hidden="true"
+>
+	{#each ANCHOR_SPOTS as spot (spot.id)}
+		{@const isActive = place === spot.place && vpos === spot.vpos}
+		<span class={`anchor-halo spot-${spot.id}`} data-active={isActive}></span>
+	{/each}
+</div>
+
+<!-- Full-screen 7-spot (+) anchor picker -->
+<div
+	class="anchor-overlay"
+	data-visible={visible}
+	data-vpos={vpos}
+	role="group"
+	aria-label="Lyrics anchor positions"
+>
+	{#each ANCHOR_SPOTS as spot (spot.id)}
+		{@const isActive = place === spot.place && vpos === spot.vpos}
+		<button
+			class={`anchor-btn spot-${spot.id}`}
+			type="button"
+			data-active={isActive}
+			disabled={!visible || isActive}
+			tabindex={visible && !isActive ? 0 : -1}
+			aria-label={`Move lyrics to ${spot.label}`}
+			title={spot.label}
+			onclick={() => selectAnchor(spot.place, spot.vpos)}
+		>
+			<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11" /></svg>
+			<span class="anchor-label">{spot.label}</span>
+		</button>
+	{/each}
+</div>
+
 <!-- lies over the lyric column; its edges are the drag handles -->
-<div class="width-guide" data-visible={open || forceVisible} data-vpos={vpos} style:width={`${width}%`} role="group" aria-label="Lyrics width">
+<div class="width-guide" data-visible={open || forceVisible} data-vpos={vpos} data-wide={width > 88} style:width={`${width}%`} role="group" aria-label="Lyrics width">
 	<div
 		class={`font-rail ${place === 'right' ? 'at-start' : 'at-end'}`}
 		class:sizing={!!sizing}
@@ -760,9 +785,11 @@
 	.width-guide[data-vpos='top'] .font-rail {
 		top: max(50%, calc(24% + 72px));
 	}
-	/* beside the dashed line, not on it */
+	/* beside the dashed line, not on it; tuck inside when width approaches 100% so it stays on screen */
 	.font-rail.at-end { right: -36px; }
 	.font-rail.at-start { left: -36px; }
+	.width-guide[data-wide='true'] .font-rail.at-end { right: 14px; }
+	.width-guide[data-wide='true'] .font-rail.at-start { left: 14px; }
 	.width-guide[data-visible='true'] .font-rail { opacity: 1; }
 	.width-guide[data-visible='true'] .font-rail button { pointer-events: auto; }
 	.font-rail button {
@@ -827,15 +854,183 @@
 	.width-guide[data-vpos='top'] .edge::before {
 		mask-image: linear-gradient(to bottom, #000 15%, transparent);
 	}
+	.width-guide[data-vpos='center'] .edge::before {
+		mask-image: linear-gradient(to bottom, transparent, #000 22%, #000 78%, transparent);
+	}
 	.edge::after { top: calc(76% - 18px); width: 6px; height: 36px; background: rgba(235, 235, 235, 0.9); }
 	.width-guide[data-vpos='top'] .edge::after { top: calc(24% - 18px); }
+	.width-guide[data-vpos='center'] .edge::after { top: calc(50% - 18px); }
 	.edge:focus-visible::after { outline: 2px solid #fff; outline-offset: 2px; }
+
+	/* 7 feathered black circle backdrops: stay fixed at each anchor point; gently grow when active, shrink when left */
+	.anchor-backdrops {
+		position: fixed;
+		inset: 0;
+		z-index: -1;
+		pointer-events: none;
+		overflow: hidden;
+		opacity: 0;
+		transition: opacity 0.6s cubic-bezier(0.4, 0, 0.2, 1);
+	}
+	.anchor-backdrops[data-visible='true'] {
+		opacity: 1;
+	}
+	.anchor-halo {
+		position: absolute;
+		width: max(108vw, 136vh);
+		height: max(108vw, 136vh);
+		translate: -50% -50%;
+		border-radius: 50%;
+		background: radial-gradient(
+			circle,
+			rgba(0, 0, 0, 0.9) 0%,
+			rgba(0, 0, 0, 0.72) 24%,
+			rgba(0, 0, 0, 0.36) 50%,
+			rgba(0, 0, 0, 0.1) 76%,
+			transparent 100%
+		);
+		transform: scale(0.18);
+		opacity: 0.82;
+	}
+	.anchor-halo[data-active='true'] {
+		transform: scale(1);
+		opacity: 1;
+	}
+	.anchor-halo.spot-top-left { top: calc(21px + var(--dock-h) * 0.575); left: calc(21px + var(--dock-h) * 0.575); }
+	.anchor-halo.spot-top-center { top: calc(21px + var(--dock-h) * 0.575); left: 50%; }
+	.anchor-halo.spot-top-right { top: calc(21px + var(--dock-h) * 0.575); left: calc(100% - 21px - var(--dock-h) * 0.575); }
+	.anchor-halo.spot-middle-center { top: 50%; left: 50%; }
+	.anchor-halo.spot-bottom-left { top: calc(100% - 21px - var(--dock-h) * 0.575); left: calc(21px + var(--dock-h) * 0.575); }
+	.anchor-halo.spot-bottom-center { top: calc(100% - 21px - var(--dock-h) * 0.575); left: 50%; }
+	.anchor-halo.spot-bottom-right { top: calc(100% - 21px - var(--dock-h) * 0.575); left: calc(100% - 21px - var(--dock-h) * 0.575); }
+
+	/* Full-screen 7-spot (+) anchor overlay */
+	.anchor-overlay {
+		position: fixed;
+		inset: 0;
+		z-index: 15;
+		pointer-events: none;
+		opacity: 0;
+		transition: opacity 0.24s ease;
+	}
+	.anchor-overlay[data-visible='true'] {
+		opacity: 1;
+	}
+	.anchor-btn {
+		position: absolute;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: calc(var(--dock-h) * 1.15);
+		height: calc(var(--dock-h) * 1.15);
+		padding: 0;
+		border-radius: 50%;
+		border: 1px solid rgba(255, 255, 255, 0.24);
+		background: rgba(16, 16, 16, 0.88);
+		color: rgba(255, 255, 255, 0.88);
+		box-shadow: 0 0 28px 10px rgba(0, 0, 0, 0.65);
+		cursor: pointer;
+		pointer-events: none;
+		-webkit-tap-highlight-color: transparent;
+		transition:
+			opacity 0.2s ease,
+			transform 0.2s ease,
+			background 0.18s ease,
+			border-color 0.18s ease,
+			color 0.18s ease;
+	}
+	.anchor-overlay[data-visible='true'] .anchor-btn:not([data-active='true']) {
+		pointer-events: auto;
+	}
+	.anchor-btn[data-active='true'] {
+		opacity: 0;
+		transform: scale(0.75);
+		pointer-events: none;
+	}
+	.anchor-btn:hover:not(:disabled) {
+		background: rgba(56, 56, 56, 0.96);
+		border-color: rgba(255, 255, 255, 0.58);
+		color: #fff;
+		transform: scale(1.1);
+	}
+	.anchor-btn:active:not(:disabled) {
+		transform: scale(0.94);
+	}
+	.anchor-btn:focus-visible {
+		outline: 2px solid rgba(255, 255, 255, 0.8);
+		outline-offset: 2px;
+	}
+	.anchor-btn.spot-top-left { top: 21px; left: 21px; }
+	.anchor-btn.spot-top-center { top: 21px; left: 50%; translate: -50% 0; }
+	.anchor-btn.spot-top-right { top: 21px; right: 21px; }
+	.anchor-btn.spot-middle-center { top: 50%; left: 50%; translate: -50% -50%; }
+	.anchor-btn.spot-bottom-left { bottom: 21px; left: 21px; }
+	.anchor-btn.spot-bottom-center { bottom: 21px; left: 50%; translate: -50% 0; }
+	.anchor-btn.spot-bottom-right { bottom: 21px; right: 21px; }
+	.anchor-label {
+		position: absolute;
+		bottom: calc(100% + 10px);
+		left: 50%;
+		z-index: 5;
+		transform: translateX(-50%) translateY(4px);
+		padding: 3px 7px;
+		border-radius: 6px;
+		background: rgba(12, 12, 12, 0.98);
+		border: 1px solid rgba(255, 255, 255, 0.14);
+		color: rgba(255, 255, 255, 0.94);
+		font-size: 10px;
+		font-weight: 600;
+		white-space: nowrap;
+		opacity: 0;
+		pointer-events: none;
+		transition: opacity 0.15s, transform 0.15s;
+	}
+	.anchor-btn.spot-top-left .anchor-label,
+	.anchor-btn.spot-top-center .anchor-label,
+	.anchor-btn.spot-top-right .anchor-label {
+		bottom: auto;
+		top: calc(100% + 10px);
+		transform: translateX(-50%) translateY(-4px);
+	}
+	.anchor-btn.spot-top-left .anchor-label,
+	.anchor-btn.spot-bottom-left .anchor-label {
+		left: 0;
+		transform: translateY(4px);
+	}
+	.anchor-btn.spot-top-left .anchor-label {
+		transform: translateY(-4px);
+	}
+	.anchor-btn.spot-top-right .anchor-label,
+	.anchor-btn.spot-bottom-right .anchor-label {
+		left: auto;
+		right: 0;
+		transform: translateY(4px);
+	}
+	.anchor-btn.spot-top-right .anchor-label {
+		transform: translateY(-4px);
+	}
+	.anchor-btn:hover .anchor-label,
+	.anchor-btn:focus-visible .anchor-label {
+		opacity: 1;
+		transform: translateX(-50%) translateY(0);
+	}
+	.anchor-btn.spot-top-left:hover .anchor-label,
+	.anchor-btn.spot-bottom-left:hover .anchor-label,
+	.anchor-btn.spot-top-right:hover .anchor-label,
+	.anchor-btn.spot-bottom-right:hover .anchor-label,
+	.anchor-btn.spot-top-left:focus-visible .anchor-label,
+	.anchor-btn.spot-bottom-left:focus-visible .anchor-label,
+	.anchor-btn.spot-top-right:focus-visible .anchor-label,
+	.anchor-btn.spot-bottom-right:focus-visible .anchor-label {
+		transform: translateY(0);
+	}
 
 	@media (max-width: 640px) {
 		.lyric-control {
 			gap: 4px;
 		}
-		.label {
+		.label,
+		.anchor-label {
 			display: none;
 		}
 	}
@@ -844,7 +1039,12 @@
 		.ctl-item,
 		.label,
 		.font-rail,
-		.lyric-control-close {
+		.lyric-control-close,
+		.anchor-backdrops,
+		.anchor-halo,
+		.anchor-overlay,
+		.anchor-btn,
+		.anchor-label {
 			transition: none;
 		}
 		.scroll-arrow { animation: none; }

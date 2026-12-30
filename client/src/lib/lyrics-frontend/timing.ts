@@ -20,9 +20,11 @@ export const POSITION_SETTLE_MS = 1500;
  * from starts within this window, stay on it instead of flipping back a line.
  */
 export const STEP_BACK_GUARD_MS = 400;
-/** A gap between two text lines longer than this gets an instrumental blank. */
-export const GAP_FILL_THRESHOLD_MS = 20_000;
-/** Where an injected blank sits, counted from the start of the line before it. */
+/** A gap between two line-synced text lines longer than this gets an instrumental blank. */
+export const GAP_FILL_THRESHOLD_MS = 12_000;
+/** Silence after a word-synced line's final word longer than this gets an instrumental blank. */
+export const WORD_GAP_FILL_THRESHOLD_MS = 6_000;
+/** Where an injected blank sits, counted from the start of a line-synced line before it. */
 export const BLANK_TARGET_GAP_MS = 5_000;
 /** During a blank line, the three countdown dots run this long before the next line goes active. */
 export const COUNTDOWN_MS = 3_000;

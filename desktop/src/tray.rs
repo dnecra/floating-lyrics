@@ -25,6 +25,7 @@ pub struct TrayHandles {
     pub blur: CheckMenuItem<tauri::Wry>,
     pub word_sync: CheckMenuItem<tauri::Wry>,
     pub album_name: CheckMenuItem<tauri::Wry>,
+    pub disable_intro: CheckMenuItem<tauri::Wry>,
     pub pause: CheckMenuItem<tauri::Wry>,
     pub lyric_control: CheckMenuItem<tauri::Wry>,
 }
@@ -90,7 +91,7 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
     let fancy = CheckMenuItem::with_id(
         app,
         "fancy_animations",
-        "Fancy Animations",
+        "Glow Effect",
         true,
         true,
         None::<&str>,
@@ -114,9 +115,17 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
     let album_name = CheckMenuItem::with_id(
         app,
         "album_name",
-        "Album Name",
+        "Show Album Name",
         true,
         true,
+        None::<&str>,
+    )?;
+    let disable_intro = CheckMenuItem::with_id(
+        app,
+        "disable_intro",
+        "Disable Tips Intro",
+        true,
+        false,
         None::<&str>,
     )?;
     let playback_separator = PredefinedMenuItem::separator(app)?;
@@ -142,6 +151,13 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
         "Lyric Control (Alt+Shift+F)",
         true,
         crate::lyric_control_latched(),
+        None::<&str>,
+    )?;
+    let open_guide_intro = MenuItem::with_id(
+        app,
+        "open_guide_intro",
+        "Open Guide Intro",
+        true,
         None::<&str>,
     )?;
     let lyric_control_separator = PredefinedMenuItem::separator(app)?;
@@ -177,12 +193,14 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
         items.push(&blur);
         items.push(&word_sync);
         items.push(&album_name);
+        items.push(&disable_intro);
         items.push(&playback_separator);
         items.push(&pause);
         items.push(&restart);
         items.push(&restart_app);
         items.push(&end_separator);
         items.push(&lyric_control);
+        items.push(&open_guide_intro);
         items.push(&lyric_control_separator);
         items.push(&quit);
         items.push(&quit_separator);
@@ -200,6 +218,7 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
         blur,
         word_sync,
         album_name,
+        disable_intro,
         pause,
         lyric_control,
     });
@@ -232,6 +251,11 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
         }
         "lyric_control" => {
             crate::set_lyric_control_latched(app, !crate::lyric_control_latched());
+        }
+        "open_guide_intro" => {
+            let _ = app
+                .opener()
+                .open_url(format!("{}/guide", crate::active_api_base()), None::<&str>);
         }
         "change_lyrics" => {
             let app = app.clone();
@@ -290,6 +314,17 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                 if let Some(handles) = app.try_state::<TrayHandles>() {
                     if let Some(enabled) = enabled {
                         let _ = handles.album_name.set_checked(enabled);
+                    }
+                }
+            },
+        ),
+        "disable_intro" => crate::eval_bool(
+            app,
+            "window.toggleDisableIntro ? !!window.toggleDisableIntro() : null",
+            |app, disabled| {
+                if let Some(handles) = app.try_state::<TrayHandles>() {
+                    if let Some(disabled) = disabled {
+                        let _ = handles.disable_intro.set_checked(disabled);
                     }
                 }
             },
@@ -356,6 +391,7 @@ pub fn sync_page_toggles(app: &AppHandle) {
             blur: !(root && root.classList.contains('dev-no-blur')),
             wordSync: window.__isWordSyncEnabled ? !!window.__isWordSyncEnabled() : true,
             albumName: window.__isAlbumNameEnabled ? !!window.__isAlbumNameEnabled() : true,
+            disableIntro: window.__isIntroDisabled ? !!window.__isIntroDisabled() : false,
             pause: !!(window.__isLyricsManuallyPaused
                 ? window.__isLyricsManuallyPaused()
                 : (body && body.classList.contains('lyrics-window-hidden')))
@@ -377,6 +413,7 @@ pub fn sync_page_toggles(app: &AppHandle) {
         let _ = handles.blur.set_checked(flag("blur", true));
         let _ = handles.word_sync.set_checked(flag("wordSync", true));
         let _ = handles.album_name.set_checked(flag("albumName", true));
+        let _ = handles.disable_intro.set_checked(flag("disableIntro", false));
         let _ = handles.pause.set_checked(flag("pause", false));
     });
 }
@@ -395,6 +432,20 @@ pub fn set_lyrics_window_hidden(app: AppHandle, hidden: bool) {
 #[tauri::command]
 pub fn close_lyric_control(app: AppHandle) {
     crate::set_lyric_control_latched(&app, false);
+}
+
+/// Syncs "Disable hide on hover" from the lyrics page (e.g. automatically
+/// enabled when lyric width exceeds 50% and disabled below 50%).
+#[tauri::command]
+pub fn set_disable_hover_hide(app: AppHandle, disabled: bool) {
+    if hover::disabled() == disabled {
+        return;
+    }
+    hover::set_disabled(disabled);
+    if let Some(handles) = app.try_state::<TrayHandles>() {
+        let _ = handles.hover_hide.set_checked(disabled);
+    }
+    crate::save_overlay_settings(&app);
 }
 
 /// Mirrors `message` in the tray tooltip.

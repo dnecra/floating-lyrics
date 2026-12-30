@@ -10,7 +10,7 @@
 // ── font size (px) ──────────────────────────────────────────────────────────
 export const FONT_SIZE_DEFAULT = 32;
 export const FONT_SIZE_MIN = 28;
-export const FONT_SIZE_MAX = 72;
+export const FONT_SIZE_MAX = 128;
 /** One mouse-wheel notch. */
 export const FONT_SIZE_STEP = 4;
 /** The size app.css treats as zoom 1. */
@@ -19,7 +19,7 @@ export const FONT_SIZE_BASE = 32;
 // ── lyric container width (% of the stage) ─────────────────────────────────
 export const WIDTH_DEFAULT = 15;
 export const WIDTH_MIN = 10;
-export const WIDTH_MAX = 45;
+export const WIDTH_MAX = 100;
 
 // ── smart override ──────────────────────────────────────────────────────────
 // The container width decides how large the text may be:
@@ -29,8 +29,8 @@ export const WIDTH_MAX = 45;
 // continuously with the width. A continuous bound, clamped against a font size,
 // gives a continuous font size: nothing steps or jumps while the width is dragged.
 //
-//   width      10%          →          45%
-//   max font   36                      72   (FONT_SIZE_MAX)
+//   width      10%          →          100%
+//   max font   36                      128  (FONT_SIZE_MAX)
 //   min font   28 (FONT_SIZE_MIN)      40
 //
 // Keep MAX_AT_MIN_WIDTH above the default size at the default width, and

@@ -50,7 +50,7 @@
 		void tauriInvoke('close_lyric_control');
 	};
 
-	// 3-second startup tip inside SongInfo on page load, ONLY when no media is
+	// 5-second startup tip inside SongInfo on page load, ONLY when no media is
 	// currently playing on SMTC. Picks a random tip different from the previous load.
 	const INTRO_MS = 5000;
 	const INTRO_PROBE_MS = 500;
@@ -59,7 +59,7 @@
 		{ title: 'Lyric too small? change font size by scrolling!', artist: 'Tips', album: 'press Alt+Shift+F' },
 		{ title: 'You can change lyric width from lyric control!', artist: 'Tips', album: 'press Alt+Shift+F' },
 		{ title: 'You can toggle lyric controls from tray menu!', artist: 'Tips', album: 'check Tray Menu' },
-		{ title: 'Save some CPU usage by disabling Blur & Fancy Animation', artist: 'Tips', album: 'check Tray Menu' },
+		{ title: 'Save some CPU usage by disabling Blur & Glow Effect', artist: 'Tips', album: 'check Tray Menu' },
 		{ title: 'You can customize lyric display to match your preference!', artist: 'Tips', album: 'press Alt+Shift+F' },
 		{ title: 'Lyrics not correct?, you can change it!', artist: 'Tips', album: 'check Tray Menu' },
 		{ title: 'Dont like the karaoke lines? you can disable it!', artist: 'Tips', album: 'check Tray Menu' }
@@ -148,7 +148,7 @@
 		const toggleFancy = (force?: boolean) => {
 			const disabled = force ?? !root.classList.contains('dev-no-fancy');
 			root.classList.toggle('dev-no-fancy', disabled);
-			console.log(`Fancy animations: ${disabled ? 'OFF (fade preserved)' : 'ON'}`);
+			console.log(`Glow effect: ${disabled ? 'OFF' : 'ON'}`);
 			return disabled;
 		};
 		const toggleWordSync = (force?: boolean) => {
@@ -158,23 +158,37 @@
 		};
 		const toggleAlbumName = (force?: boolean) => {
 			settings.showAlbum = force ?? !settings.showAlbum;
-			console.log(`Album name: ${settings.showAlbum ? 'ON' : 'OFF'}`);
+			console.log(`Show album name: ${settings.showAlbum ? 'ON' : 'OFF'}`);
 			return settings.showAlbum;
+		};
+		const toggleDisableIntro = (force?: boolean) => {
+			settings.disableIntro = force ?? !settings.disableIntro;
+			if (settings.disableIntro && introPhase !== 'done') {
+				introPhase = 'done';
+			}
+			console.log(`Disable tips intro: ${settings.disableIntro ? 'ON' : 'OFF'}`);
+			return settings.disableIntro;
 		};
 		const consoleVisuals = window as Window & {
 			toggleBlur?: typeof toggleBlur;
 			toggleFancy?: typeof toggleFancy;
+			toggleGlow?: typeof toggleFancy;
 			toggleWordSync?: typeof toggleWordSync;
 			__isWordSyncEnabled?: () => boolean;
 			toggleAlbumName?: typeof toggleAlbumName;
 			__isAlbumNameEnabled?: () => boolean;
+			toggleDisableIntro?: typeof toggleDisableIntro;
+			__isIntroDisabled?: () => boolean;
 		};
 		consoleVisuals.toggleBlur = toggleBlur;
 		consoleVisuals.toggleFancy = toggleFancy;
+		consoleVisuals.toggleGlow = toggleFancy;
 		consoleVisuals.toggleWordSync = toggleWordSync;
 		consoleVisuals.__isWordSyncEnabled = () => settings.karaoke;
 		consoleVisuals.toggleAlbumName = toggleAlbumName;
 		consoleVisuals.__isAlbumNameEnabled = () => settings.showAlbum;
+		consoleVisuals.toggleDisableIntro = toggleDisableIntro;
+		consoleVisuals.__isIntroDisabled = () => settings.disableIntro;
 
 		// Alt+Shift+F is the wrapper's "hand the mouse back" hold: keep the
 		// controls open while it is held. The wrapper polls the same combo (it
@@ -255,10 +269,13 @@
 			window.removeEventListener('blur', clearHold);
 			if (consoleVisuals.toggleBlur === toggleBlur) delete consoleVisuals.toggleBlur;
 			if (consoleVisuals.toggleFancy === toggleFancy) delete consoleVisuals.toggleFancy;
+			if (consoleVisuals.toggleGlow === toggleFancy) delete consoleVisuals.toggleGlow;
 			if (consoleVisuals.toggleWordSync === toggleWordSync) delete consoleVisuals.toggleWordSync;
 			delete consoleVisuals.__isWordSyncEnabled;
 			if (consoleVisuals.toggleAlbumName === toggleAlbumName) delete consoleVisuals.toggleAlbumName;
 			delete consoleVisuals.__isAlbumNameEnabled;
+			if (consoleVisuals.toggleDisableIntro === toggleDisableIntro) delete consoleVisuals.toggleDisableIntro;
+			delete consoleVisuals.__isIntroDisabled;
 			root.classList.remove('dev-no-blur', 'dev-no-fancy');
 			detachWheel();
 			clearTimeout(introProbeTimer);
@@ -273,6 +290,10 @@
 	//   media playing, show the random tip for INTRO_MS, and dismiss it early if
 	//   media starts playing in the meantime.
 	$effect(() => {
+		if (settings.disableIntro) {
+			if (introPhase !== 'done') introPhase = 'done';
+			return;
+		}
 		const playingNow = server.playbackKnown && !server.paused;
 		if (introPhase === 'pending') {
 			if (playingNow) {
@@ -313,7 +334,9 @@
 				? false
 				: !initialWaitTimedOut
 	);
-	const windowHidden = $derived(!holdControls && introPhase === 'done' && (manualHidden || playbackHidden));
+	const windowHidden = $derived(
+		!holdControls && introPhase === 'done' && (manualHidden || playbackHidden)
+	);
 
 	$effect(() => {
 		document.body.classList.toggle('lyrics-window-hidden', windowHidden);
@@ -323,6 +346,23 @@
 	// so automatic playback pauses never falsely check the tray toggle.
 	$effect(() => {
 		void tauriInvoke('set_lyrics_window_hidden', { hidden: manualHidden });
+	});
+
+	// Automatically enable "Disable hide on hover" when lyric width exceeds 50%,
+	// and turn it off when width drops below 50%.
+	let lastWideHover: boolean | null = null;
+	$effect(() => {
+		const w = settings.width;
+		const wide = w > 50;
+		if (lastWideHover === null) {
+			lastWideHover = wide;
+			if (wide) void tauriInvoke('set_disable_hover_hide', { disabled: true });
+			return;
+		}
+		if (wide !== lastWideHover) {
+			lastWideHover = wide;
+			void tauriInvoke('set_disable_hover_hide', { disabled: wide });
+		}
 	});
 	const DECK_OUT_MS = 380; // a replaced song's lyrics fade out over this long
 	const showRoma = $derived(
@@ -358,6 +398,7 @@
 		settings.fontSize;
 		settings.karaoke;
 		settings.showAlbum;
+		settings.disableIntro;
 		settings.lyricMode;
 		settings.lyricAnimation;
 		untrack(() => settings.scheduleSave());

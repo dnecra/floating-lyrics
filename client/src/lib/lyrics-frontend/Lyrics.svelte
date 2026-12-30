@@ -319,6 +319,9 @@
 	// of letting the final frame disappear abruptly. A new lyric payload restores it.
 	$effect(() => {
 		const hasLyrics = lines.length > 0;
+		if (!hasLyrics && stage) {
+			stage.closest<HTMLElement>('.window')?.style.removeProperty('--center-dock-y');
+		}
 		if (calm()) {
 			fadeRun?.stop();
 			fade.set(hasLyrics ? 1 : 0);
@@ -395,17 +398,16 @@
 			follow = tail - leadTop;
 			ceil = tail - top(0);
 			floor = tail - top(els.length - 1);
+		} else if (vpos === 'center') {
+			// Middle center: active line centred vertically on the screen.
+			const centre = window.innerHeight / 2 - m.stageTop;
+			follow = centre - middle(focus);
+			ceil = centre - middle(0);
+			floor = centre - middle(els.length - 1);
 		} else {
 			follow = view - anchor;
 			ceil = view - tail - slot(0);
 			floor = view - tail - slot(els.length - 1);
-			if (place === 'middle' && !single) {
-				// centred on the screen
-				const centre = window.innerHeight / 2 - m.stageTop;
-				follow = centre - middle(focus);
-				ceil = centre - middle(0);
-				floor = centre - middle(els.length - 1);
-			}
 		}
 		const S = browsing === null ? follow : Math.min(ceil, Math.max(floor, browsing));
 		return { S, groupBottom, follow, floor, ceil, tail };
@@ -498,7 +500,7 @@
 		drawnAt =
 			vpos === 'top'
 				? tops[Math.min(focus, tops.length - 1)] + follow
-				: place === 'middle' && lyricMode !== 'single'
+				: vpos === 'center'
 					? window.innerHeight / 2 - stageTop
 					: groupBottom + follow;
 		const hold = holding && browsing === null;
@@ -532,7 +534,7 @@
 								: inEntrance
 									? 'reenter'
 									: 'seek'
-		const still = calm() || fancyOff() || visuallyHidden() || performance.now() < quietUntil;
+		const still = calm() || visuallyHidden() || performance.now() < quietUntil;
 		const now = performance.now();
 		const jump = !still && (mode === 'browse' || mode === 'release' || mode === 'seek');
 
@@ -625,6 +627,21 @@
 		region.dataset.top = String(Math.max(0, regionTop));
 		region.dataset.bottom = String(Math.min(view, regionBottom));
 
+		// In middle-center mode, dock SongInfo & LyricControl right below the visible centered lyrics.
+		const win = stage.closest<HTMLElement>('.window');
+		if (win) {
+			if (vpos === 'center' && Number.isFinite(regionBottom)) {
+				const dockH = win.querySelector<HTMLElement>('.song-info')?.offsetHeight || 40;
+				const y = Math.min(
+					Math.max(0, view - dockH),
+					Math.max(view * 0.5 + 24, regionBottom + 18)
+				);
+				win.style.setProperty('--center-dock-y', `${Math.round(y)}px`);
+			} else {
+				win.style.removeProperty('--center-dock-y');
+			}
+		}
+
 		if (jump) {
 			carry(from, mode === 'browse' ? SPRING.browse : mode === 'release' ? followSpring : seekSpring, push);
 		}
@@ -658,7 +675,6 @@
 		// everything that can change where lines should be
 		void lines;
 		void layoutTick;
-		void fancyOff();
 		void hidden;
 		void zoom;
 		void showRoma;
@@ -711,7 +727,7 @@
 		const next = zoom;
 		const ratio = lastZoom / next;
 		lastZoom = next;
-		if (ratio === 1 || !ready || calm() || fancyOff()) return;
+		if (ratio === 1 || !ready || calm()) return;
 		region.style.transformOrigin = `${place === 'left' ? 'left' : place === 'right' ? 'right' : 'center'} ${drawnAt}px`;
 		// the layout is already at its new size: scale the block back so it looks the same as a moment ago
 		const scale = (1 + zoomX) * ratio;
@@ -812,8 +828,7 @@
 	// Animates `transform` on `.word` independently of Apple Music's `--fill` /
 	// `--fill-glow` on `.word-fill`, so the two never race or contend.
 	$effect(() => {
-		void fancyOff();
-		if (fancyOff() || lyricAnimation === 'none') {
+		if (lyricAnimation === 'none') {
 			[...waves.keys()].forEach(settle);
 			return;
 		}
@@ -856,7 +871,12 @@
 			const delay = (Number(word.dataset.delay) / 1000) * scale;
 			// Word-synced words drive `.glow` from their vocal timestamps below so
 			// the glow always respects word sync instead of firing early on stagger.
-			const glow = word.classList.contains('synced-word') ? null : word.querySelector<HTMLElement>('.glow');
+			// When Glow Effect is disabled (`fancyOff`), keep the word slide/bounce
+			// wave intact and skip only the glow layer.
+			const glow =
+				untrack(fancyOff) || word.classList.contains('synced-word')
+					? null
+					: word.querySelector<HTMLElement>('.glow');
 			const at = start + delay * 1000;
 			// a transform string (not `y`) keeps this independent of anything else moving the word
 			const bounce = animate(
@@ -920,7 +940,7 @@
 		const rowEndMs = timedWords.reduce((m, w) => Math.max(m, w.end), 0);
 		const allowGlow = !noFancy && !calm();
 		// Only apply subtle word-sync `--lift` when no staggered wave preset owns `.word` motion.
-		const useLift = animKind === 'none' && allowGlow;
+		const useLift = animKind === 'none' && !calm();
 
 		const paintAt = (posMs: number) => {
 			// Keep the finishing line crisp & unblurred until its final word finishes filling.
@@ -964,7 +984,7 @@
 	// (`transition:` always reports "both", so this is wired up as separate in: and out:)
 	function reveal(node: HTMLElement, { open }: { open: boolean }) {
 		// rows far off screen just appear or vanish: nobody sees them move
-		if (calm() || fancyOff() || !node.closest('.line.near')) return { duration: 0 };
+		if (calm() || !node.closest('.line.near')) return { duration: 0 };
 		const height = node.offsetHeight;
 		const gap = parseFloat(getComputedStyle(node).marginTop) || 0;
 		// write after every row has been measured, so the page is laid out once, not once per row
@@ -1113,7 +1133,7 @@
 							{/if}
 							<p class="text">
 								{#if rest}
-									{@const counts = lyricMode !== 'single' && !!lines[i + 1] && lines[i + 1].t - line.t >= COUNTDOWN_MIN_BLANK_MS}
+									{@const counts = !!lines[i + 1] && lines[i + 1].t - line.t >= COUNTDOWN_MIN_BLANK_MS}
 									<!-- the active blank shows the countdown; once the next line takes over it fades back
 									     to the note and stays for one more line change, so the new active line is not left at the top -->
 									{@const dots = counts && i === current ? countdownDots(lines[i + 1].t, elapsedMs) : 0}

@@ -68,7 +68,6 @@ export const BACKGROUND_PRESETS: BackgroundPreset[] = ['none', 'half', 'solid'];
 export const COLOR_THEMES: ColorTheme[] = ['white', 'rose', 'amber', 'mint', 'sky', 'violet', 'dynamic'];
 export const LYRIC_ANIMATIONS: LyricAnimation[] = ['bounce', 'wave', 'slide', 'none'];
 export const LYRIC_MODES: LyricMode[] = ['scroll', 'focus', 'single'];
-export const VERTICAL_PLACES: VerticalPlace[] = ['bottom', 'top'];
 
 type SavedSettings = {
 	version?: number;
@@ -84,6 +83,7 @@ type SavedSettings = {
 	fontSize?: number;
 	karaoke?: boolean;
 	showAlbum?: boolean;
+	disableIntro?: boolean;
 	lyricAnimation?: LyricAnimation;
 	lyricMode?: LyricMode;
 };
@@ -125,6 +125,7 @@ class ScrollerSettings {
 	fontSize = $state(FONT_SIZE_DEFAULT);
 	karaoke = $state(true);
 	showAlbum = $state(true);
+	disableIntro = $state(false);
 	lyricAnimation = $state<LyricAnimation>('bounce');
 	lyricMode = $state<LyricMode>('scroll');
 
@@ -177,11 +178,16 @@ class ScrollerSettings {
 		if (saved.position === 'left' || saved.position === 'middle' || saved.position === 'right') {
 			this.position = saved.position;
 		}
-		if (saved.verticalPosition === 'bottom' || saved.verticalPosition === 'top') {
+		if (
+			saved.verticalPosition === 'bottom' ||
+			saved.verticalPosition === 'center' ||
+			saved.verticalPosition === 'top'
+		) {
 			this.verticalPosition = saved.verticalPosition;
 		}
 		if (typeof saved.karaoke === 'boolean') this.karaoke = saved.karaoke;
 		if (typeof saved.showAlbum === 'boolean') this.showAlbum = saved.showAlbum;
+		if (typeof saved.disableIntro === 'boolean') this.disableIntro = saved.disableIntro;
 		if (LYRIC_MODES.includes(saved.lyricMode as LyricMode)) this.lyricMode = saved.lyricMode as LyricMode;
 		if (LYRIC_ANIMATIONS.includes(saved.lyricAnimation as LyricAnimation)) {
 			this.lyricAnimation = saved.lyricAnimation as LyricAnimation;
@@ -207,6 +213,7 @@ class ScrollerSettings {
 			fontSize: this.fontSize,
 			karaoke: this.karaoke,
 			showAlbum: this.showAlbum,
+			disableIntro: this.disableIntro,
 			lyricAnimation: this.lyricAnimation,
 			lyricMode: this.lyricMode
 		};

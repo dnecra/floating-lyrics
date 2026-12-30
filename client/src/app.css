@@ -86,9 +86,6 @@ body.lyrics-window-hidden {
 }
 /* ---- layout ----------------------------------------------------------
    .window is a two-row grid: lyrics on top; song info and controls share the bottom cell. */
-@property --backdrop-x { syntax: '<percentage>'; inherits: false; initial-value: 50%; }
-@property --backdrop-y { syntax: '<percentage>'; inherits: false; initial-value: 62%; }
-
 .window {
 	--dock-h: clamp(30px, 1.6vw, 40px); /* song info, cover and buttons */
 	position: relative; isolation: isolate; height: 100%; overflow: hidden; color: var(--ink); text-align: center;
@@ -96,41 +93,14 @@ body.lyrics-window-hidden {
 	row-gap: 8px; padding: 21px;
 	transition: --ink 2s ease, --ink-bright 2s ease, --text-bg 2s ease;
 }
-/* Circular gradient backdrop behind the active lyric & control area whenever Lyric Control is visible. */
-.window::before {
-	content: '';
-	position: absolute;
-	inset: 0;
-	z-index: -1;
-	pointer-events: none;
-	--backdrop-x: 50%;
-	--backdrop-y: 62%;
-	background: radial-gradient(
-		circle max(52vw, 68vh) at var(--backdrop-x) var(--backdrop-y),
-		rgba(0, 0, 0, 0.9) 0%,
-		rgba(0, 0, 0, 0.72) 32%,
-		rgba(0, 0, 0, 0.28) 60%,
-		transparent 100%
-	);
-	opacity: 0;
-	transition:
-		opacity 0.28s ease,
-		--backdrop-x 0.45s cubic-bezier(0.22, 1, 0.36, 1),
-		--backdrop-y 0.45s cubic-bezier(0.22, 1, 0.36, 1);
-}
-.window[data-pos='left']::before { --backdrop-x: 16%; --backdrop-y: 78%; }
-.window[data-pos='middle']::before { --backdrop-x: 50%; --backdrop-y: 62%; }
-.window[data-pos='right']::before { --backdrop-x: 84%; --backdrop-y: 78%; }
 .window[data-vpos='top'] {
 	grid-template: var(--dock-h) minmax(0, 1fr) / minmax(0, 1fr);
 }
-.window[data-vpos='top'][data-pos='left']::before { --backdrop-x: 16%; --backdrop-y: 22%; }
-.window[data-vpos='top'][data-pos='middle']::before { --backdrop-x: 50%; --backdrop-y: 28%; }
-.window[data-vpos='top'][data-pos='right']::before { --backdrop-x: 84%; --backdrop-y: 22%; }
-.window[data-controls-open='true']::before { opacity: 1; }
+.window[data-vpos='center'] {
+	grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
 @media (prefers-reduced-motion: reduce) {
-	.window,
-	.window::before { transition: none; }
+	.window { transition: none; }
 }
 .window[data-pos='left'] { text-align: left; }
 .window[data-pos='right'] { text-align: right; }
@@ -167,6 +137,7 @@ body.lyrics-window-hidden {
 /* Keep a new lyric deck completely unpainted until song info has finished appearing. */
 .lyric-container.waiting .lyric-region { opacity: 0; visibility: hidden; }
 .window > .width-guide { align-self: end; height: 72vh; max-height: 100%; }
+.window[data-vpos='center'] > .width-guide { align-self: center; }
 .window[data-vpos='top'] > .width-guide { align-self: start; }
 
 /* feathered top and bottom around the three lines (positions set by Lyrics.svelte) */
@@ -195,6 +166,12 @@ body.lyrics-window-hidden {
 .window > .lyric-control { grid-area: 2 / 1; align-self: center; height: var(--dock-h); }
 .window[data-vpos='top'] > .song-info,
 .window[data-vpos='top'] > .lyric-control { grid-area: 1 / 1; }
+.window[data-vpos='center'] > .song-info,
+.window[data-vpos='center'] > .lyric-control {
+	grid-area: 1 / 1;
+	align-self: start;
+	margin-top: var(--center-dock-y, calc(50% + 10vh));
+}
 
 /* ---- lyric line ------------------------------------------------------ */
 
@@ -277,6 +254,8 @@ body.lyrics-window-hidden {
 .lyric-container.mode-changing .line > .line-body { transition: opacity 0.24s ease !important; transition-delay: 0s !important; filter: none !important; }
 .lyric-region.entering .line {
 	font-family: var(--lyric-font, 'Inter Tight Variable'), sans-serif; transition-duration: 1.8s; transition-delay: var(--enter-delay, 0s); }
+.lyric-region.entering .line.blank {
+	transition-duration: 0.45s; transition-delay: 0s; }
 @media (prefers-reduced-motion: reduce) {
 	.lyric-region .line,
 	.lyric-container.focus .line > .line-body {
@@ -399,10 +378,16 @@ body.lyrics-window-hidden {
 .joined .word:not(:last-child), .joined .word:not(:last-child) .glow { padding-right: 0; }
 .joined .word:not(:first-child)::before { border-top-left-radius: 0; border-bottom-left-radius: 0; }
 .joined .word:not(:last-child)::before { border-top-right-radius: 0; border-bottom-right-radius: 0; }
-.line .word.note { font-size: 0.5em; line-height: 1; padding-inline: calc(var(--text-bg-inset) * 2); }
+.line .word.note {
+	font-family: var(--lyric-font, 'Inter Tight Variable'), 'Segoe UI Symbol', 'Apple Symbols', sans-serif;
+	font-size: 0.5em; line-height: 1; padding-inline: calc(var(--text-bg-inset) * 2);
+}
 /* Tightly center blank/interlude lines so `♪` and countdown dots have identical
-   visual spacing against `.song-info` in both top and bottom positions. */
+   visual spacing against `.song-info` in both top and bottom positions.
+   Keep `font-size: 1em` so wide fonts / long words elsewhere never shrink the
+   interlude note or countdown dots via `--fit`. */
 .line.blank .text {
+	font-size: 1em;
 	display: flex;
 	align-items: center;
 	justify-content: center;
@@ -413,12 +398,12 @@ body.lyrics-window-hidden {
 
 /* countdown: three small dots cross-fade over the note. They are positioned on top of it, so they never
    add a row, and they are not words, so they get no text background. */
-.interlude { display: inline-flex; align-items: center; position: relative; }
+.interlude { display: inline-flex; align-items: center; position: relative; min-height: 0.65em; min-width: 1em; }
 .line .interlude .word.note { transition: opacity 0.4s ease 0.14s, transform 0.55s cubic-bezier(0.22, 1, 0.36, 1) 0.14s; }
 .line .interlude.counting .word.note { opacity: 0; transform: scale(0.7); transition-delay: 0s, 0s; }
 .dots {
 	position: absolute; top: 50%; left: 50%; translate: -50% -50%; width: max-content;
-	display: flex; gap: 0.14em;
+	display: flex; align-items: center; gap: max(5px, 0.16em);
 	opacity: 0; transform: translateY(0.12em) scale(0.9); filter: blur(0.06em);
 	transition: opacity 0.5s ease, transform 0.6s cubic-bezier(0.22, 1, 0.36, 1), filter 0.5s ease;
 }
@@ -429,8 +414,9 @@ body.lyrics-window-hidden {
    so the row moves smoothly between the clock's once-a-second ticks */
 .dots i {
 	--q: 0;
-	width: 0.16em; height: 0.16em; border-radius: 50%; background: currentColor;
-	opacity: calc(0.22 + 0.78 * var(--q));
+	display: block; flex: none;
+	width: max(6px, 0.22em); height: max(6px, 0.22em); border-radius: 50%; background: currentColor;
+	opacity: calc(0.24 + 0.76 * var(--q));
 	transform: translateY(calc(-0.04em * var(--q))) scale(calc(0.8 + 0.2 * var(--q)));
 	box-shadow: 0 0 calc(0.12em * var(--q)) currentColor;
 }
@@ -454,37 +440,18 @@ body.lyrics-window-hidden {
 .line.past-blank > * { opacity: 0; transition-duration: 2s; }
 
 
-/* DevTools runtime overrides: toggleBlur() and toggleFancy(). */
+/* DevTools / Tray runtime overrides: toggleBlur() and toggleFancy() (Glow Effect). */
 html.dev-no-blur .line {
 	filter: none !important;
 }
 
-/* Disable decorative/morphing motion while retaining opacity fades, including
-   Svelte's song-change fade and lyric/word fade transitions. */
-html.dev-no-fancy .ambient-bg i,
-html.dev-no-fancy .ambient-bg .grain {
-	animation: none !important;
-}
-html.dev-no-fancy .lyric-container.settled {
-	transition: none !important;
-}
-html.dev-no-fancy .line,
-html.dev-no-fancy .lyric-container.focus .line > .line-body {
-	transition-property: opacity !important;
-}
-html.dev-no-fancy .word {
-	transition-property: opacity !important;
-}
+/* Glow Effect off: disables glow layers only while keeping slide, scroll, and word wave animations intact. */
 html.dev-no-fancy .word .glow {
 	display: none !important;
-}
-html.dev-no-fancy .word.synced-word {
-	translate: 0 0 !important;
 }
 html.dev-no-fancy .word.synced-word .word-fill {
 	filter: none !important;
 }
-html.dev-no-fancy .lyric-region.entering .line {
-	transition-duration: 0.45s !important;
-	transition-delay: 0s !important;
+html.dev-no-fancy .dots i {
+	box-shadow: none !important;
 }

@@ -12,7 +12,7 @@
 	};
 	let { nextMs, positionMs, playing, active }: Props = $props();
 
-	let host: HTMLElement | undefined;
+	let host = $state<HTMLElement | undefined>(undefined);
 	const dots = () => [...(host?.querySelectorAll<HTMLElement>('i') ?? [])];
 
 	// Smoothstep: each dot leaves and lands softly instead of starting and stopping at speed.
@@ -34,15 +34,20 @@
 	$effect(() => {
 		const base = positionMs;
 		const isPlaying = playing;
-		const left = nextMs - ahead(base);
-		if (!active || left > COUNTDOWN_MS) return; // not counting (yet): the dots are hidden
+		const isActive = active;
 		const els = dots();
 		if (!els.length) return;
+		const left = nextMs - ahead(base);
+		if (!isActive || left > COUNTDOWN_MS) {
+			paint(els, 0);
+			return; // not counting (yet): the dots are hidden
+		}
 		const at = Math.min(1, Math.max(0, 1 - left / COUNTDOWN_MS));
 		if (!isPlaying || left <= 0) {
 			paint(els, at); // a pause freezes the countdown; a finished one stays fully lit
 			return;
 		}
+		paint(els, at);
 		const startedAt = performance.now();
 		let frame = requestAnimationFrame(function tick(now) {
 			// a hidden tab stops frames: its whole absence must not count as playback

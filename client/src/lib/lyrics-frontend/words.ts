@@ -7,8 +7,10 @@ export function words(line: string): Word[] {
 	return chunks.map((text, index) => ({ text, space: index < chunks.length - 1 }));
 }
 
-// Text that is empty or only music notes. This is the one definition of an
+// Text that is empty, only music notes, or dot/ellipsis interlude markers
+// (e.g. `• • •`, `···`, `⋯`, `...`). This is the one definition of an
 // instrumental ("blank") line: lrc.ts uses it to set `Line.blank` and to place
 // injected blanks, and Lyrics.svelte uses it for individual note words.
-const NOTE = /^[\s♪♫♬♩🎵🎶️]*$/u;
-export const isNote = (text: string): boolean => NOTE.test(text);
+const NOTE = /^[\s♪♫♬♩🎵🎶\uFE0F]*$/u;
+const DOT_INTERLUDE = /^\s*(?:[•·⋯…](?:\s*[•·⋯…])*|\.(?:\s*\.){1,})\s*$/u;
+export const isNote = (text: string): boolean => NOTE.test(text) || DOT_INTERLUDE.test(text);

@@ -1,4 +1,10 @@
-import { BLANK_TARGET_GAP_MS, COUNTDOWN_MS, GAP_FILL_THRESHOLD_MS, PLAIN_LINE_MS } from './timing';
+import {
+	BLANK_TARGET_GAP_MS,
+	COUNTDOWN_MS,
+	GAP_FILL_THRESHOLD_MS,
+	PLAIN_LINE_MS,
+	WORD_GAP_FILL_THRESHOLD_MS
+} from './timing';
 import type { Line, TimedWord } from './types';
 import { isNote } from './words';
 
@@ -154,7 +160,7 @@ export function injectBlankLines(lines: Line[], durationSeconds = 0): Line[] {
 	const out: Line[] = [];
 
 	const first = lines[0];
-	if (!isBlank(first) && first.t > COUNTDOWN_MS) {
+	if (!isBlank(first) && first.t >= COUNTDOWN_MS) {
 		out.push({ t: 0, text: '', blank: true, injected: 'leading' });
 	}
 
@@ -163,9 +169,21 @@ export function injectBlankLines(lines: Line[], durationSeconds = 0): Line[] {
 		out.push(line);
 		const next = lines[i + 1];
 		if (!next || isBlank(line) || isBlank(next)) continue;
-		if (next.t - line.t <= GAP_FILL_THRESHOLD_MS) continue;
-		const blankTime = line.t + BLANK_TARGET_GAP_MS;
-		if (blankTime < next.t) out.push({ t: blankTime, text: '', blank: true, injected: 'mid' });
+		let blankTime: number | null = null;
+		if (line.words?.length) {
+			// Word-synced line: we know when the final word starts; estimate its end
+			// so long instrumental pauses get a ♪ + 3-dot countdown without cutting lyrics short.
+			const lastWord = line.words[line.words.length - 1];
+			const estEnd = lastWord.t + Math.min(1200, Math.max(300, lastWord.text.trim().length * 80));
+			if (next.t - estEnd >= WORD_GAP_FILL_THRESHOLD_MS) {
+				blankTime = estEnd + 1500;
+			}
+		} else if (next.t - line.t >= GAP_FILL_THRESHOLD_MS) {
+			blankTime = line.t + BLANK_TARGET_GAP_MS;
+		}
+		if (blankTime !== null && next.t - blankTime >= COUNTDOWN_MS) {
+			out.push({ t: blankTime, text: '', blank: true, injected: 'mid' });
+		}
 	}
 
 	const last = lines[lines.length - 1];
