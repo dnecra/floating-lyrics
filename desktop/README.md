@@ -12,9 +12,9 @@ click-through, and manages the core server executable from GitHub Releases.
 - Click-through toggle (tray or `Ctrl+Alt+L`), temporary hold (`Alt+Shift+F`),
   and latched **Lyric Control** mode.
 - Hide-on-hover over the rendered lyric region and song-info card.
-- Monitor selection, always-on-top, and hover-hide toggles persisted atomically.
+- Monitor selection, always-on-top, hover-hide, and disable-tips-intro toggles persisted atomically.
 - Tray actions for **Change lyrics**, **Fancy Animations**, **Blur Effect**,
-  **Pause Lyrics**, **Show Debug**, **Restart server**, and **Restart App**.
+  **Pause Lyrics**, **Show Debug**, and **Restart server**.
 - Managed server download, instant launch, ETag-cached background update,
   and crash watchdog from `dnecra/floating-lyrics` releases
   ([`src/server.rs`](src/server.rs)).
@@ -115,7 +115,6 @@ answers, the status page lists the endpoints that were tried.
 - **IP:port**: the machine's LAN address, opening the server in your normal
   browser when clicked.
 - **Restart server**: stops the server, applies a staged update, starts it again.
-- **Restart App**: restarts the whole Tauri app, not just the server.
 - **Quit**: exits the app.
 - Tooltip mirrors the current status (downloading, restarting, errors).
 

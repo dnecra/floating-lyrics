@@ -97,8 +97,16 @@ struct UpdateState {
 pub enum Phase {
     #[default]
     Idle,
+    Checking,
     Downloading,
     Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ManualCheckOutcome {
+    Skipped,
+    UpToDate,
+    UpdateAvailable(String),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -110,6 +118,7 @@ pub struct Status {
 }
 
 static INSTALLING: AtomicBool = AtomicBool::new(false);
+static CHECKING: AtomicBool = AtomicBool::new(false);
 static STATUS_HOOK: Mutex<Option<Box<dyn Fn(&Status) + Send>>> = Mutex::new(None);
 static AVAILABLE_RELEASE: Mutex<Option<DesktopRelease>> = Mutex::new(None);
 static STATUS: Mutex<Status> = Mutex::new(Status {
@@ -134,8 +143,8 @@ pub fn has_update() -> bool {
         .unwrap_or(false)
 }
 
-pub fn is_downloading() -> bool {
-    INSTALLING.load(Ordering::SeqCst)
+pub fn is_busy() -> bool {
+    INSTALLING.load(Ordering::SeqCst) || CHECKING.load(Ordering::SeqCst)
 }
 
 pub fn set_status_hook(hook: impl Fn(&Status) + Send + 'static) {
@@ -179,11 +188,110 @@ fn record_available(release: &DesktopRelease) {
     });
 }
 
+fn clear_available() {
+    if let Ok(mut slot) = AVAILABLE_RELEASE.lock() {
+        *slot = None;
+    }
+    set_status(|s| {
+        s.available_version = None;
+        if !INSTALLING.load(Ordering::SeqCst) {
+            s.phase = Phase::Idle;
+            s.download_percent = None;
+        }
+    });
+}
+
 fn set_failed() {
     set_status(|s| {
         s.phase = Phase::Failed;
         s.download_percent = None;
     });
+}
+
+/// Immediately fetches GitHub Releases (bypassing ETag cache) to check for a
+/// newer desktop client release. Surfaces any newer version in the tray so the
+/// user can click to install it.
+pub fn check_now(app: &AppHandle) -> Result<ManualCheckOutcome, String> {
+    if crate::serverless_mode() || INSTALLING.load(Ordering::SeqCst) {
+        return Ok(ManualCheckOutcome::Skipped);
+    }
+    let Some(current_version) = parse_semver(&app.package_info().version.to_string()) else {
+        return Ok(ManualCheckOutcome::Skipped);
+    };
+    if CHECKING.swap(true, Ordering::SeqCst) {
+        return Ok(ManualCheckOutcome::Skipped);
+    }
+    struct CheckGuard;
+    impl Drop for CheckGuard {
+        fn drop(&mut self) {
+            CHECKING.store(false, Ordering::SeqCst);
+        }
+    }
+    let _guard = CheckGuard;
+
+    let Ok(data_dir) = app.path().app_data_dir() else {
+        return Err("app data dir unavailable".to_string());
+    };
+
+    set_status(|s| {
+        s.phase = Phase::Checking;
+        s.download_percent = None;
+    });
+
+    check_latest_manual(&data_dir, API_BASE, current_version)
+}
+
+fn check_latest_manual(
+    data_dir: &Path,
+    api_base: &str,
+    current_version: SemVer,
+) -> Result<ManualCheckOutcome, String> {
+    let lookup = match fetch_latest_desktop_release(api_base, None) {
+        Ok(lookup) => lookup,
+        Err(err) => {
+            log_line(data_dir, &format!("manual update check error: {err}"));
+            set_failed();
+            return Err(err);
+        }
+    };
+
+    match lookup {
+        LookupResult::Found { release, etag } => {
+            if release.version > current_version {
+                log_line(
+                    data_dir,
+                    &format!("manual check found newer client {}", release.version),
+                );
+                record_available(&release);
+                Ok(ManualCheckOutcome::UpdateAvailable(
+                    release.version.to_string(),
+                ))
+            } else {
+                let mut state = load_state(data_dir);
+                if etag.is_some() && etag != state.etag {
+                    state.etag = etag;
+                    save_state(data_dir, &state);
+                }
+                log_line(
+                    data_dir,
+                    &format!(
+                        "manual check: current {current_version} is up to date (latest {})",
+                        release.version
+                    ),
+                );
+                clear_available();
+                Ok(ManualCheckOutcome::UpToDate)
+            }
+        }
+        LookupResult::NoDesktopRelease | LookupResult::NotModified => {
+            log_line(
+                data_dir,
+                &format!("manual check: current {current_version}, no newer desktop release"),
+            );
+            clear_available();
+            Ok(ManualCheckOutcome::UpToDate)
+        }
+    }
 }
 
 /// Spawns a background check for a newer desktop client release.
@@ -224,6 +332,9 @@ fn check_and_upgrade(
     api_base: &str,
     current_version: SemVer,
 ) -> Result<(), String> {
+    if CHECKING.load(Ordering::SeqCst) || INSTALLING.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     let mut state = load_state(data_dir);
     let now = now_unix_secs();
 
@@ -929,6 +1040,67 @@ mod tests {
         assert!(!temp_dir.join(UPDATES_DIR).join("Floating Lyrics_2.1.0_x64-setup.exe.part").exists());
 
         handle.join().unwrap();
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn manual_check_surfaces_newer_desktop_release_and_clears_when_up_to_date() {
+        let body = r#"[
+            {
+                "tag_name": "desktop-v2.3.0",
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                    {
+                        "id": 77,
+                        "name": "Floating Lyrics_2.3.0_x64-setup.exe",
+                        "size": 1024,
+                        "browser_download_url": "http://example.invalid/setup.exe"
+                    }
+                ]
+            }
+        ]"#
+        .as_bytes()
+        .to_vec();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body_clone = body.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(2) {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    if line == "\r\n" {
+                        break;
+                    }
+                    line.clear();
+                }
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body_clone.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&body_clone);
+            }
+        });
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("fl-updater-manual-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        let api_base = format!("http://{addr}");
+
+        let found = check_latest_manual(&temp_dir, &api_base, SemVer(2, 0, 0)).unwrap();
+        assert_eq!(found, ManualCheckOutcome::UpdateAvailable("v2.3.0".to_string()));
+        assert!(has_update());
+        assert_eq!(status().available_version.as_deref(), Some("2.3.0"));
+
+        let up_to_date = check_latest_manual(&temp_dir, &api_base, SemVer(2, 3, 0)).unwrap();
+        assert_eq!(up_to_date, ManualCheckOutcome::UpToDate);
+        assert!(!has_update());
+        assert_eq!(status().available_version, None);
+
         let _ = fs::remove_dir_all(&temp_dir);
     }
 }

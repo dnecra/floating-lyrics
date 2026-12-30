@@ -88,6 +88,8 @@ static LIFECYCLE: Mutex<()> = Mutex::new(());
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 /// Only one watchdog may run, however often the server is (re)started.
 static SUPERVISING: AtomicBool = AtomicBool::new(false);
+/// Serialises background and manual server update checks.
+static CHECKING: AtomicBool = AtomicBool::new(false);
 /// A staged update is applied at most once per app run (never a restart loop).
 static AUTO_APPLIED: AtomicBool = AtomicBool::new(false);
 /// Run after the background update check restarts the server, so the UI can
@@ -255,6 +257,34 @@ pub fn status() -> Status {
         .lock()
         .map(|status| status.clone())
         .unwrap_or_default()
+}
+
+/// Seeds `STATUS.installed_version` from disk early at startup so the tray
+/// immediately shows the installed server version before boot runs.
+pub fn init_installed_version(data_dir: &Path) {
+    let record = read_record(&paths(data_dir).record);
+    if let Some(installed) = record.installed_version {
+        set_status(|status| {
+            if status.installed_version.is_none() {
+                status.installed_version = Some(installed);
+            }
+        });
+    }
+}
+
+/// True while a server update check, download, or install is in progress.
+pub fn is_busy() -> bool {
+    CHECKING.load(Ordering::SeqCst)
+        || matches!(
+            status().phase,
+            Phase::ResolvingLatest | Phase::Downloading | Phase::Installing
+        )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ManualCheckOutcome {
+    UpToDate(Option<String>),
+    Updated(String),
 }
 
 /// Installs the callback invoked whenever [`STATUS`] changes (replaces 1 s tray polling).
@@ -613,7 +643,18 @@ fn install_release(p: &Paths, release: &ResolvedRelease) -> Result<(), String> {
 }
 
 fn spawn_background_update_check(data_dir: PathBuf) {
+    if CHECKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
     std::thread::spawn(move || {
+        struct CheckGuard;
+        impl Drop for CheckGuard {
+            fn drop(&mut self) {
+                CHECKING.store(false, Ordering::SeqCst);
+            }
+        }
+        let _guard = CheckGuard;
+
         let p = paths(&data_dir);
         match stage_update(&p, API_BASE) {
             Ok(Some(tag)) => {
@@ -636,17 +677,78 @@ fn spawn_background_update_check(data_dir: PathBuf) {
     });
 }
 
+/// Manually checks GitHub (bypassing ETag cache) for a newer server release,
+/// downloads and applies it immediately if found, and reloads the UI.
+pub fn check_for_updates_now(data_dir: &Path) -> Result<ManualCheckOutcome, String> {
+    if CHECKING.swap(true, Ordering::SeqCst) {
+        return Ok(ManualCheckOutcome::UpToDate(status().installed_version));
+    }
+    struct CheckGuard;
+    impl Drop for CheckGuard {
+        fn drop(&mut self) {
+            CHECKING.store(false, Ordering::SeqCst);
+        }
+    }
+    let _guard = CheckGuard;
+
+    let p = paths(data_dir);
+    let report = |message: &str, _visible: bool| eprintln!("{message}");
+
+    if !p.exe.is_file() {
+        restart_inner(data_dir, &report, false)?;
+        notify_restarted();
+        let installed = read_record(&p.record)
+            .installed_version
+            .unwrap_or_else(|| "latest".to_string());
+        return Ok(ManualCheckOutcome::Updated(installed));
+    }
+
+    match stage_update_inner(&p, API_BASE, true) {
+        Ok(Some(tag)) => {
+            restart_inner(data_dir, &report, false)?;
+            notify_restarted();
+            Ok(ManualCheckOutcome::Updated(tag))
+        }
+        Ok(None) => {
+            let record = read_record(&p.record);
+            if let Some(pending) = record.pending_version.filter(|_| p.staged.is_file()) {
+                restart_inner(data_dir, &report, false)?;
+                notify_restarted();
+                return Ok(ManualCheckOutcome::Updated(pending));
+            }
+            Ok(ManualCheckOutcome::UpToDate(record.installed_version))
+        }
+        Err(error) => {
+            eprintln!("manual server update check failed: {error}");
+            set_failed(error.clone());
+            Err(error)
+        }
+    }
+}
+
 /// Checks GitHub (using `If-None-Match` when an ETag is recorded) and stages a
 /// newer release next to the running exe without touching it.
 /// Returns the staged tag, if anything was newly staged.
 fn stage_update(p: &Paths, api_base: &str) -> Result<Option<String>, String> {
+    stage_update_inner(p, api_base, false)
+}
+
+fn stage_update_inner(
+    p: &Paths,
+    api_base: &str,
+    bypass_etag: bool,
+) -> Result<Option<String>, String> {
     set_phase(Phase::ResolvingLatest, None);
     let mut record = read_record(&p.record);
-    let etag = record
-        .installed_version
-        .as_deref()
-        .filter(|_| p.exe.is_file())
-        .and(record.latest_etag.as_deref());
+    let etag = if bypass_etag {
+        None
+    } else {
+        record
+            .installed_version
+            .as_deref()
+            .filter(|_| p.exe.is_file())
+            .and(record.latest_etag.as_deref())
+    };
 
     let release = match resolve_latest_release(api_base, etag).map_err(|e| e.to_string())? {
         ReleaseLookup::NotModified => {
@@ -1554,6 +1656,10 @@ mod tests {
 
         // Second check sends If-None-Match and receives 304 Not Modified.
         assert_eq!(stage_update(&p, &base).unwrap(), None);
+        assert!(!p.staged.exists());
+
+        // Manual check bypasses ETag and resolves against GitHub cleanly.
+        assert_eq!(stage_update_inner(&p, &base, true).unwrap(), None);
         assert!(!p.staged.exists());
     }
 

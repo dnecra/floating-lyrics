@@ -15,6 +15,8 @@ pub struct OverlaySettings {
     pub always_on_top: bool,
     #[serde(default)]
     pub disable_hover_hide: bool,
+    #[serde(default)]
+    pub disable_tips_intro: bool,
 }
 
 impl Default for OverlaySettings {
@@ -23,6 +25,7 @@ impl Default for OverlaySettings {
             monitor_index: 0,
             always_on_top: true,
             disable_hover_hide: false,
+            disable_tips_intro: false,
         }
     }
 }
@@ -99,6 +102,7 @@ mod tests {
             monitor_index: 2,
             always_on_top: false,
             disable_hover_hide: true,
+            disable_tips_intro: true,
         };
         save_to(&path, &value).unwrap();
         assert_eq!(load_from(&path), value);
@@ -109,6 +113,7 @@ mod tests {
             monitor_index: 1,
             always_on_top: true,
             disable_hover_hide: false,
+            disable_tips_intro: false,
         };
         save_to(&path, &updated).unwrap();
         assert_eq!(load_from(&path), updated);

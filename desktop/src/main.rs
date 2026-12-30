@@ -35,6 +35,10 @@ const MAIN_WINDOW: &str = "main";
 /// transparent from the very first painted frame.
 const TRANSPARENT_BG_SCRIPT: &str = include_str!("../scripts/transparent-bg.js");
 
+/// Runs before every page load in the overlay webview to inject Tauri's
+/// authoritative "Disable Tips Intro" setting without waiting for the server.
+const DISABLE_INTRO_SCRIPT: &str = include_str!("../scripts/disable-intro.js");
+
 /// Dev-only: Vite dev server URL loaded in debug builds when listening.
 const DEFAULT_DEV_URL: &str = "http://localhost:5173/lyrics/";
 
@@ -52,6 +56,7 @@ const SETTINGS_RESET_MARKER: &str = "v2-settings-reset.done";
 struct OverlayState {
     click_through: AtomicBool,
     always_on_top: AtomicBool,
+    disable_tips_intro: AtomicBool,
     lyric_control_latched: AtomicBool,
     hold_combo_down: AtomicBool,
     selected_monitor_index: AtomicUsize,
@@ -63,6 +68,7 @@ struct OverlayState {
 static STATE: OverlayState = OverlayState {
     click_through: AtomicBool::new(true),
     always_on_top: AtomicBool::new(true),
+    disable_tips_intro: AtomicBool::new(false),
     lyric_control_latched: AtomicBool::new(false),
     hold_combo_down: AtomicBool::new(false),
     selected_monitor_index: AtomicUsize::new(0),
@@ -81,6 +87,10 @@ pub(crate) fn click_through_enabled() -> bool {
 
 pub(crate) fn always_on_top_enabled() -> bool {
     STATE.always_on_top.load(Ordering::SeqCst)
+}
+
+pub(crate) fn disable_tips_intro_enabled() -> bool {
+    STATE.disable_tips_intro.load(Ordering::SeqCst)
 }
 
 pub(crate) fn lyric_control_latched() -> bool {
@@ -191,6 +201,8 @@ fn main() {
                 let _ = webview.eval(hover::LAYOUT_SCRIPT);
                 // Re-assert latched/key-held override after load.
                 set_hold_override(window.app_handle(), interaction_override_active());
+                // Re-assert Tauri-owned disable tips intro preference after load.
+                inject_disable_tips_intro(window.app_handle(), disable_tips_intro_enabled());
                 // Sync tray checkmarks to the page's actual state.
                 tray::sync_page_toggles(window.app_handle());
             } else {
@@ -208,7 +220,18 @@ fn main() {
             STATE
                 .always_on_top
                 .store(saved.always_on_top, Ordering::SeqCst);
+            STATE
+                .disable_tips_intro
+                .store(saved.disable_tips_intro, Ordering::SeqCst);
             hover::set_disabled(saved.disable_hover_hide);
+
+            // Seed versions before building the tray so the initial label is accurate immediately.
+            updater::init_current_version(app.package_info().version.to_string());
+            if !serverless_mode()
+                && let Ok(data_dir) = app.path().app_data_dir()
+            {
+                server::init_installed_version(&data_dir);
+            }
 
             let window = ensure_main_window(app.handle())?;
             window::apply_visual_tweaks(&window);
@@ -251,16 +274,15 @@ fn main() {
             // Push server status changes directly into the tray and native download loader.
             let status_handle = app.handle().clone();
             server::set_status_hook(move |status| {
-                tray::update_server_status(&status_handle, status);
+                tray::update_version_status(&status_handle);
                 push_download_loader(&status_handle, status);
             });
 
             // Push client update status changes directly into the tray.
             let client_status_handle = app.handle().clone();
-            updater::set_status_hook(move |status| {
-                tray::update_client_status(&client_status_handle, status);
+            updater::set_status_hook(move |_status| {
+                tray::update_version_status(&client_status_handle);
             });
-            updater::init_current_version(app.package_info().version.to_string());
 
             // Reload the page whenever a background update restarts the server.
             let reload_handle = app.handle().clone();
@@ -278,7 +300,8 @@ fn main() {
             hover::update_layout_container_bounds,
             tray::set_lyrics_window_hidden,
             tray::close_lyric_control,
-            tray::set_disable_hover_hide
+            tray::set_disable_hover_hide,
+            tray::set_disable_tips_intro
         ])
         .build(tauri::generate_context!())
         .expect("error while building the application");
@@ -325,7 +348,7 @@ fn boot_serverless(app: &AppHandle) {
     if let Ok(mut slot) = STATE.serverless_target.lock() {
         *slot = target.clone();
     }
-    tray::update_server_status(app, &server::status());
+    tray::update_version_status(app);
 
     match target {
         Some(url) => go_live_at(app, url.parse().expect("valid serverless url")),
@@ -362,6 +385,67 @@ pub(crate) fn restart_server(app: &AppHandle) {
             start_supervisor(app, data_dir);
         }
         Err(error) => tray::set_tooltip(app, &unavailable_message(&error)),
+    }
+}
+
+/// Checks GitHub Releases for both a newer desktop client and a newer server
+/// release in parallel, applying any server update automatically and surfacing
+/// any newer client release in the tray.
+pub(crate) fn spawn_manual_update_check(app: AppHandle) {
+    std::thread::spawn(move || {
+        tray::set_tooltip(&app, "Checking for updates...");
+        let data_dir = app.path().app_data_dir().ok();
+
+        let (client_result, server_result) = std::thread::scope(|scope| {
+            let client_handle = scope.spawn(|| updater::check_now(&app));
+            let server_handle = scope.spawn(|| match data_dir.as_deref() {
+                Some(dir) => server::check_for_updates_now(dir),
+                None => Err("app data dir unavailable".to_string()),
+            });
+            let client_res = client_handle
+                .join()
+                .unwrap_or_else(|_| Err("client update check failed".to_string()));
+            let server_res = server_handle
+                .join()
+                .unwrap_or_else(|_| Err("server update check failed".to_string()));
+            (client_res, server_res)
+        });
+
+        tray::update_version_status(&app);
+        let summary = format_manual_update_summary(&client_result, &server_result);
+        tray::set_tooltip(&app, &summary);
+    });
+}
+
+fn format_manual_update_summary(
+    client_result: &Result<updater::ManualCheckOutcome, String>,
+    server_result: &Result<server::ManualCheckOutcome, String>,
+) -> String {
+    let mut notes = Vec::new();
+    let mut errors = Vec::new();
+
+    match client_result {
+        Ok(updater::ManualCheckOutcome::UpdateAvailable(ver)) => {
+            notes.push(format!("Client update {ver} available"));
+        }
+        Ok(updater::ManualCheckOutcome::UpToDate | updater::ManualCheckOutcome::Skipped) => {}
+        Err(err) => errors.push(format!("client: {err}")),
+    }
+
+    match server_result {
+        Ok(server::ManualCheckOutcome::Updated(ver)) => {
+            notes.push(format!("Server updated to {ver}"));
+        }
+        Ok(server::ManualCheckOutcome::UpToDate(_)) => {}
+        Err(err) => errors.push(format!("server: {err}")),
+    }
+
+    if !notes.is_empty() {
+        notes.join(" · ")
+    } else if !errors.is_empty() {
+        format!("Update check failed ({})", errors.join("; "))
+    } else {
+        "Up to date".to_string()
     }
 }
 
@@ -509,7 +593,9 @@ fn go_live_at(app: &AppHandle, url: Url) {
 }
 
 /// Appends a unique query parameter so WebView2's HTTP cache always fetches
-/// the latest `index.html` after a server update.
+/// the latest `index.html` after a server update, plus Tauri's live
+/// `disable_intro` preference so the initialization script reads it before any
+/// page script executes.
 fn fresh_url(mut url: Url) -> Url {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let millis = std::time::SystemTime::now()
@@ -517,8 +603,21 @@ fn fresh_url(mut url: Url) -> Url {
         .map(|elapsed| elapsed.as_millis())
         .unwrap_or_default();
     let nonce = format!("{millis}-{}", COUNTER.fetch_add(1, Ordering::SeqCst));
-    url.query_pairs_mut().append_pair("v", &nonce);
+    let disable_intro = if disable_tips_intro_enabled() {
+        "1"
+    } else {
+        "0"
+    };
+    url.query_pairs_mut()
+        .append_pair("v", &nonce)
+        .append_pair("disable_intro", disable_intro);
     url
+}
+
+fn disable_intro_init_script(initial: bool) -> String {
+    format!(
+        "window.__FLOATING_LYRICS_INITIAL_DISABLE_INTRO__ = {initial};\n{DISABLE_INTRO_SCRIPT}"
+    )
 }
 
 fn show_overlay(window: &tauri::Window<tauri::Wry>) {
@@ -601,7 +700,8 @@ fn ensure_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .first()
         .expect("main window config must exist");
     let mut builder = tauri::WebviewWindowBuilder::from_config(app, window_config)?
-        .initialization_script(TRANSPARENT_BG_SCRIPT);
+        .initialization_script(TRANSPARENT_BG_SCRIPT)
+        .initialization_script(disable_intro_init_script(disable_tips_intro_enabled()));
     if let Some(data_dir) = shared_webview_dir(app) {
         builder = builder.data_directory(data_dir);
     }
@@ -639,6 +739,28 @@ pub(crate) fn set_always_on_top(app: &AppHandle, enabled: bool) {
     save_overlay_settings(app);
 }
 
+pub(crate) fn set_disable_tips_intro(app: &AppHandle, disabled: bool) {
+    STATE.disable_tips_intro.store(disabled, Ordering::SeqCst);
+    if let Some(handles) = app.try_state::<tray::TrayHandles>() {
+        let _ = handles.disable_intro.set_checked(disabled);
+    }
+    save_overlay_settings(app);
+    inject_disable_tips_intro(app, disabled);
+}
+
+fn inject_disable_tips_intro(app: &AppHandle, disabled: bool) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = window.eval(format!(
+            "if (window.__floatingLyricsApplyDisableIntro) {{ \
+                 window.__floatingLyricsApplyDisableIntro({disabled}); \
+             }} else {{ \
+                 window.__FLOATING_LYRICS_DISABLE_INTRO__ = {disabled}; \
+                 if (window.toggleDisableIntro) window.toggleDisableIntro({disabled}); \
+             }}"
+        ));
+    }
+}
+
 pub(crate) fn save_overlay_settings(app: &AppHandle) {
     settings::save(
         app,
@@ -646,6 +768,7 @@ pub(crate) fn save_overlay_settings(app: &AppHandle) {
             monitor_index: selected_monitor_index(),
             always_on_top: always_on_top_enabled(),
             disable_hover_hide: hover::disabled(),
+            disable_tips_intro: disable_tips_intro_enabled(),
         },
     );
 }
@@ -896,11 +1019,16 @@ mod tests {
     #[test]
     fn fresh_url_keeps_the_path_and_is_never_repeated() {
         let url: Url = "http://127.0.0.1:1312/lyrics/".parse().unwrap();
+        STATE.disable_tips_intro.store(false, Ordering::SeqCst);
         let first = fresh_url(url.clone());
+        STATE.disable_tips_intro.store(true, Ordering::SeqCst);
         let second = fresh_url(url);
+        STATE.disable_tips_intro.store(false, Ordering::SeqCst);
         assert_eq!(first.path(), "/lyrics/");
         assert_eq!(first.host_str(), Some("127.0.0.1"));
         assert!(first.query().unwrap_or_default().starts_with("v="));
+        assert!(first.query().unwrap_or_default().contains("disable_intro=0"));
+        assert!(second.query().unwrap_or_default().contains("disable_intro=1"));
         assert_ne!(first, second);
     }
 

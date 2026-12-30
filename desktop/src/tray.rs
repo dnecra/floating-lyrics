@@ -16,8 +16,7 @@ pub const TRAY_ID: &str = "main";
 /// All tray menu handles in one managed state struct so updates never touch
 /// unrelated items or spawn polling threads.
 pub struct TrayHandles {
-    pub status: MenuItem<tauri::Wry>,
-    pub client_update: MenuItem<tauri::Wry>,
+    pub version_status: MenuItem<tauri::Wry>,
     pub local_ipv4: MenuItem<tauri::Wry>,
     pub monitors: Vec<CheckMenuItem<tauri::Wry>>,
     pub always_on_top: CheckMenuItem<tauri::Wry>,
@@ -32,20 +31,13 @@ pub struct TrayHandles {
 }
 
 pub fn build(app: &tauri::App) -> tauri::Result<()> {
-    let (status_text, status_enabled) = server_status_descriptor(&server::status());
-    let status = MenuItem::with_id(
+    let (version_text, version_enabled) =
+        version_status_descriptor(&server::status(), &updater::status());
+    let version_status = MenuItem::with_id(
         app,
-        "server_status",
-        status_text,
-        status_enabled,
-        None::<&str>,
-    )?;
-    let (client_text, client_enabled) = client_update_descriptor(&updater::status());
-    let client_update = MenuItem::with_id(
-        app,
-        "client_update",
-        client_text,
-        client_enabled,
+        "version_status",
+        version_text,
+        version_enabled,
         None::<&str>,
     )?;
     let status_separator = PredefinedMenuItem::separator(app)?;
@@ -134,7 +126,7 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
         "disable_intro",
         "Disable Tips Intro",
         true,
-        false,
+        crate::disable_tips_intro_enabled(),
         None::<&str>,
     )?;
     let playback_separator = PredefinedMenuItem::separator(app)?;
@@ -152,7 +144,6 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
         "Restart server"
     };
     let restart = MenuItem::with_id(app, "restart_server", restart_label, true, None::<&str>)?;
-    let restart_app = MenuItem::with_id(app, "restart_app", "Restart App", true, None::<&str>)?;
     let end_separator = PredefinedMenuItem::separator(app)?;
     let lyric_control = CheckMenuItem::with_id(
         app,
@@ -182,8 +173,7 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
 
     let menu = {
         let mut items: Vec<&dyn IsMenuItem<_>> = vec![
-            &status,
-            &client_update,
+            &version_status,
             &status_separator,
             &local_ipv4,
             &local_ipv4_separator,
@@ -207,7 +197,6 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
         items.push(&playback_separator);
         items.push(&pause);
         items.push(&restart);
-        items.push(&restart_app);
         items.push(&end_separator);
         items.push(&lyric_control);
         items.push(&open_guide_intro);
@@ -219,8 +208,7 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
     };
 
     app.manage(TrayHandles {
-        status,
-        client_update,
+        version_status,
         local_ipv4,
         monitors,
         always_on_top,
@@ -329,17 +317,9 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                 }
             },
         ),
-        "disable_intro" => crate::eval_bool(
-            app,
-            "window.toggleDisableIntro ? !!window.toggleDisableIntro() : null",
-            |app, disabled| {
-                if let Some(handles) = app.try_state::<TrayHandles>() {
-                    if let Some(disabled) = disabled {
-                        let _ = handles.disable_intro.set_checked(disabled);
-                    }
-                }
-            },
-        ),
+        "disable_intro" => {
+            crate::set_disable_tips_intro(app, !crate::disable_tips_intro_enabled());
+        }
         "pause_lyrics" => crate::eval_bool(
             app,
             "window.toggleLyrics ? !!window.toggleLyrics() : null",
@@ -351,14 +331,20 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                 }
             },
         ),
-        "client_update" => {
-            if !updater::has_update() || updater::is_downloading() {
+        "version_status" => {
+            if updater::is_busy() || (!crate::serverless_mode() && server::is_busy()) {
                 return;
             }
-            updater::spawn_interactive_update(app.clone());
+            if updater::has_update() {
+                updater::spawn_interactive_update(app.clone());
+            } else if crate::serverless_mode() {
+                let app = app.clone();
+                std::thread::spawn(move || crate::restart_server(&app));
+            } else {
+                crate::spawn_manual_update_check(app.clone());
+            }
         }
-        "restart_app" => app.restart(),
-        "server_status" | "restart_server" => {
+        "restart_server" => {
             let app = app.clone();
             std::thread::spawn(move || crate::restart_server(&app));
         }
@@ -367,78 +353,30 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
     }
 }
 
-/// Pushes a client update status change straight into the tray item (zero polling).
-pub fn update_client_status(app: &AppHandle, status: &updater::Status) {
+/// Pushes the merged server + client version/update status straight into the
+/// tray's top item (zero polling).
+pub fn update_version_status(app: &AppHandle) {
     let Some(handles) = app.try_state::<TrayHandles>() else {
         return;
     };
-    let (text, enabled) = client_update_descriptor(status);
+    let server_status = server::status();
+    let client_status = updater::status();
+    let (text, enabled) = version_status_descriptor(&server_status, &client_status);
     let text_changed = handles
-        .client_update
+        .version_status
         .text()
         .map(|current| current != text)
         .unwrap_or(true);
     let enabled_changed = handles
-        .client_update
+        .version_status
         .is_enabled()
         .map(|current| current != enabled)
         .unwrap_or(true);
     if text_changed {
-        let _ = handles.client_update.set_text(text);
+        let _ = handles.version_status.set_text(text);
     }
     if enabled_changed {
-        let _ = handles.client_update.set_enabled(enabled);
-    }
-}
-
-pub fn client_update_descriptor(status: &updater::Status) -> (String, bool) {
-    let current = if status.current_version.is_empty() {
-        env!("CARGO_PKG_VERSION")
-    } else {
-        status.current_version.as_str()
-    };
-    match status.phase {
-        updater::Phase::Downloading => (
-            match (status.available_version.as_deref(), status.download_percent) {
-                (Some(ver), Some(pct)) => format!("Downloading client v{ver}... {pct}%"),
-                (Some(ver), None) => format!("Downloading client v{ver}..."),
-                (None, Some(pct)) => format!("Downloading client update... {pct}%"),
-                (None, None) => "Downloading client update...".to_string(),
-            },
-            false,
-        ),
-        updater::Phase::Failed => match status.available_version.as_deref() {
-            Some(ver) => (format!("Update client to v{ver} (retry)"), true),
-            None => (format!("Client v{current}"), false),
-        },
-        updater::Phase::Idle => match status.available_version.as_deref() {
-            Some(ver) => (format!("Update client to v{ver}"), true),
-            None => (format!("Client v{current}"), false),
-        },
-    }
-}
-
-/// Pushes a server status update straight into the tray's top item (zero polling).
-pub fn update_server_status(app: &AppHandle, status: &server::Status) {
-    let Some(handles) = app.try_state::<TrayHandles>() else {
-        return;
-    };
-    let (text, enabled) = server_status_descriptor(status);
-    let text_changed = handles
-        .status
-        .text()
-        .map(|current| current != text)
-        .unwrap_or(true);
-    let enabled_changed = handles
-        .status
-        .is_enabled()
-        .map(|current| current != enabled)
-        .unwrap_or(true);
-    if text_changed {
-        let _ = handles.status.set_text(text);
-    }
-    if enabled_changed {
-        let _ = handles.status.set_enabled(enabled);
+        let _ = handles.version_status.set_enabled(enabled);
     }
     if crate::serverless_mode() {
         let label = crate::serverless_target()
@@ -448,8 +386,10 @@ pub fn update_server_status(app: &AppHandle, status: &server::Status) {
     }
 }
 
-/// Syncs page-owned toggle checkmarks (fancy, blur, pause) after a page load
-/// so the tray always reflects actual persisted page state.
+/// Syncs page-owned toggle checkmarks (fancy, blur, word sync, album name,
+/// pause) after a page load so the tray always reflects actual persisted page
+/// state. `disable_intro` is owned and injected by Tauri, so it is never read
+/// back from the page here.
 pub fn sync_page_toggles(app: &AppHandle) {
     let script = r#"(() => {
         const root = document.documentElement;
@@ -459,7 +399,6 @@ pub fn sync_page_toggles(app: &AppHandle) {
             blur: !(root && root.classList.contains('dev-no-blur')),
             wordSync: window.__isWordSyncEnabled ? !!window.__isWordSyncEnabled() : true,
             albumName: window.__isAlbumNameEnabled ? !!window.__isAlbumNameEnabled() : true,
-            disableIntro: window.__isIntroDisabled ? !!window.__isIntroDisabled() : false,
             pause: !!(window.__isLyricsManuallyPaused
                 ? window.__isLyricsManuallyPaused()
                 : (body && body.classList.contains('lyrics-window-hidden')))
@@ -481,9 +420,17 @@ pub fn sync_page_toggles(app: &AppHandle) {
         let _ = handles.blur.set_checked(flag("blur", true));
         let _ = handles.word_sync.set_checked(flag("wordSync", true));
         let _ = handles.album_name.set_checked(flag("albumName", true));
-        let _ = handles.disable_intro.set_checked(flag("disableIntro", false));
         let _ = handles.pause.set_checked(flag("pause", false));
     });
+}
+
+/// Syncs "Disable Tips Intro" if toggled manually from the page console.
+#[tauri::command]
+pub fn set_disable_tips_intro(app: AppHandle, disabled: bool) {
+    if crate::disable_tips_intro_enabled() == disabled {
+        return;
+    }
+    crate::set_disable_tips_intro(&app, disabled);
 }
 
 /// Mirrors the page's `lyrics-window-hidden` state into the Pause Lyrics item.
@@ -531,50 +478,200 @@ pub fn set_tooltip(app: &AppHandle, message: &str) {
     }
 }
 
-pub fn server_status_descriptor(status: &server::Status) -> (String, bool) {
-    if crate::serverless_mode() {
+fn format_version(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("desktop-") {
+        return format_version(rest);
+    }
+    if let Some(rest) = trimmed.strip_prefix('v').or_else(|| trimmed.strip_prefix('V')) {
+        format!("v{rest}")
+    } else {
+        format!("v{trimmed}")
+    }
+}
+
+pub fn version_status_descriptor(
+    server_status: &server::Status,
+    client_status: &updater::Status,
+) -> (String, bool) {
+    let current = if client_status.current_version.is_empty() {
+        env!("CARGO_PKG_VERSION")
+    } else {
+        client_status.current_version.as_str()
+    };
+    let client_ver = format_version(current);
+    let serverless = crate::serverless_mode();
+    let server_installed = server_status
+        .installed_version
+        .as_deref()
+        .map(format_version);
+    let server_latest = server_status.latest_version.as_deref().map(format_version);
+
+    if client_status.phase == updater::Phase::Downloading {
+        let label = match (
+            client_status.available_version.as_deref().map(format_version),
+            client_status.download_percent,
+        ) {
+            (Some(ver), Some(pct)) => format!("Downloading client {ver}... {pct}%"),
+            (Some(ver), None) => format!("Downloading client {ver}..."),
+            (None, Some(pct)) => format!("Downloading client update... {pct}%"),
+            (None, None) => "Downloading client update...".to_string(),
+        };
+        return (label, false);
+    }
+
+    if !serverless {
+        match server_status.phase {
+            server::Phase::Downloading => {
+                let label = match (server_latest.as_deref(), server_status.download_percent) {
+                    (Some(latest), Some(percent)) => {
+                        format!("Downloading server {latest}... {percent}%")
+                    }
+                    (Some(latest), None) => format!("Downloading server {latest}..."),
+                    (None, Some(percent)) => format!("Downloading server... {percent}%"),
+                    (None, None) => "Downloading server...".to_string(),
+                };
+                return (label, false);
+            }
+            server::Phase::Installing => {
+                let label = server_latest
+                    .as_deref()
+                    .map(|latest| format!("Installing server {latest}..."))
+                    .unwrap_or_else(|| "Installing server...".to_string());
+                return (label, false);
+            }
+            _ => {}
+        }
+    }
+
+    if client_status.phase == updater::Phase::Checking
+        || (!serverless && server_status.phase == server::Phase::ResolvingLatest)
+    {
+        return ("Checking for updates...".to_string(), false);
+    }
+
+    if let Some(ver) = client_status.available_version.as_deref().map(format_version) {
+        let label = if client_status.phase == updater::Phase::Failed {
+            format!("Update client to {ver} (retry)")
+        } else {
+            format!("Update client to {ver}")
+        };
+        return (label, true);
+    }
+
+    if serverless {
         return match crate::serverless_target() {
-            Some(target) => (format!("Serverless: {target}"), false),
-            None => ("Serverless: no server found - retry".to_string(), true),
+            Some(_) => (format!("Client {client_ver} · Serverless"), true),
+            None => (format!("Client {client_ver} · No server - retry"), true),
         };
     }
 
-    use server::Phase;
-
-    let installed = status.installed_version.as_deref();
-    let latest = status.latest_version.as_deref();
-
-    match status.phase {
-        Phase::Idle => match (installed, latest) {
+    if server_status.phase == server::Phase::Idle {
+        match (server_installed.as_deref(), server_latest.as_deref()) {
             (Some(installed), Some(latest)) if installed != latest => {
-                (format!("Server {installed} - update {latest} ready"), true)
+                return (
+                    format!("Client {client_ver} · Server {installed} → {latest}"),
+                    true,
+                );
             }
-            (Some(installed), _) => (format!("Server {installed}"), false),
-            (None, Some(latest)) => (format!("Server {latest} available"), true),
-            (None, None) => ("Server version unknown".to_string(), false),
-        },
-        Phase::ResolvingLatest => ("Checking for server updates...".to_string(), false),
-        Phase::Downloading => (
-            match (latest, status.download_percent) {
-                (Some(latest), Some(percent)) => format!("Downloading server {latest}... {percent}%"),
-                (Some(latest), None) => format!("Downloading server {latest}..."),
-                (None, Some(percent)) => format!("Downloading server... {percent}%"),
-                (None, None) => "Downloading server...".to_string(),
-            },
-            false,
-        ),
-        Phase::Installing => (
-            latest
-                .map(|latest| format!("Installing server {latest}..."))
-                .unwrap_or_else(|| "Installing server...".to_string()),
-            false,
-        ),
-        Phase::Failed => (
-            installed
-                .map(|installed| format!("Server {installed} - retry download"))
-                .unwrap_or_else(|| "Retry server download".to_string()),
-            true,
-        ),
+            (None, Some(latest)) => {
+                return (
+                    format!("Client {client_ver} · Server {latest} available"),
+                    true,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    if server_status.phase == server::Phase::Failed
+        || client_status.phase == updater::Phase::Failed
+    {
+        let label = match server_installed.as_deref() {
+            Some(installed) => format!("Client {client_ver} · Server {installed} (retry update)"),
+            None if server_status.phase == server::Phase::Failed => {
+                format!("Client {client_ver} · Retry server download")
+            }
+            None => format!("Client {client_ver} · Check failed (retry)"),
+        };
+        return (label, true);
+    }
+
+    let label = match server_installed.as_deref() {
+        Some(installed) => format!("Client {client_ver} · Server {installed}"),
+        None => format!("Client {client_ver} · Check for updates"),
+    };
+    (label, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn idle_client(ver: &str) -> updater::Status {
+        updater::Status {
+            current_version: ver.to_string(),
+            available_version: None,
+            download_percent: None,
+            phase: updater::Phase::Idle,
+        }
+    }
+
+    fn idle_server(installed: Option<&str>, latest: Option<&str>) -> server::Status {
+        server::Status {
+            phase: server::Phase::Idle,
+            installed_version: installed.map(ToOwned::to_owned),
+            latest_version: latest.map(ToOwned::to_owned),
+            download_percent: None,
+            message: None,
+        }
+    }
+
+    #[test]
+    fn merges_idle_client_and_server_versions_and_stays_clickable() {
+        if crate::serverless_mode() {
+            return;
+        }
+        let (label, enabled) =
+            version_status_descriptor(&idle_server(Some("v2.1.0"), Some("v2.1.0")), &idle_client("2.0.5"));
+        assert_eq!(label, "Client v2.0.5 · Server v2.1.0");
+        assert!(enabled);
+    }
+
+    #[test]
+    fn shows_checking_while_either_side_resolves() {
+        if crate::serverless_mode() {
+            return;
+        }
+        let mut client = idle_client("2.0.5");
+        client.phase = updater::Phase::Checking;
+        let (label, enabled) =
+            version_status_descriptor(&idle_server(Some("v2.1.0"), None), &client);
+        assert_eq!(label, "Checking for updates...");
+        assert!(!enabled);
+
+        let mut srv = idle_server(Some("v2.1.0"), None);
+        srv.phase = server::Phase::ResolvingLatest;
+        let (label, enabled) = version_status_descriptor(&srv, &idle_client("2.0.5"));
+        assert_eq!(label, "Checking for updates...");
+        assert!(!enabled);
+    }
+
+    #[test]
+    fn surfaces_client_update_and_download_progress() {
+        let mut client = idle_client("2.0.5");
+        client.available_version = Some("2.0.6".to_string());
+        let (label, enabled) =
+            version_status_descriptor(&idle_server(Some("v2.1.0"), Some("v2.1.0")), &client);
+        assert_eq!(label, "Update client to v2.0.6");
+        assert!(enabled);
+
+        client.phase = updater::Phase::Downloading;
+        client.download_percent = Some(42);
+        let (label, enabled) =
+            version_status_descriptor(&idle_server(Some("v2.1.0"), Some("v2.1.0")), &client);
+        assert_eq!(label, "Downloading client v2.0.6... 42%");
+        assert!(!enabled);
     }
 }
 

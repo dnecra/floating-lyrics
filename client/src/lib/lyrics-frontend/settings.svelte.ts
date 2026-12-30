@@ -159,6 +159,14 @@ class ScrollerSettings {
 	}
 
 	load(): void {
+		const injectedDisableIntro =
+			typeof window !== 'undefined'
+				? (window as Window & { __FLOATING_LYRICS_DISABLE_INTRO__?: unknown })
+						.__FLOATING_LYRICS_DISABLE_INTRO__
+				: undefined;
+		if (typeof injectedDisableIntro === 'boolean') {
+			this.disableIntro = injectedDisableIntro;
+		}
 		const saved = readStoredJson(STORAGE_KEY) as SavedSettings | null;
 		if (!saved || typeof saved !== 'object') return;
 		const current = saved.version === SCHEMA_VERSION;
@@ -187,7 +195,9 @@ class ScrollerSettings {
 		}
 		if (typeof saved.karaoke === 'boolean') this.karaoke = saved.karaoke;
 		if (typeof saved.showAlbum === 'boolean') this.showAlbum = saved.showAlbum;
-		if (typeof saved.disableIntro === 'boolean') this.disableIntro = saved.disableIntro;
+		if (typeof injectedDisableIntro !== 'boolean' && typeof saved.disableIntro === 'boolean') {
+			this.disableIntro = saved.disableIntro;
+		}
 		if (LYRIC_MODES.includes(saved.lyricMode as LyricMode)) this.lyricMode = saved.lyricMode as LyricMode;
 		if (LYRIC_ANIMATIONS.includes(saved.lyricAnimation as LyricAnimation)) {
 			this.lyricAnimation = saved.lyricAnimation as LyricAnimation;

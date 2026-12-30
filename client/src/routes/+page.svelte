@@ -79,7 +79,7 @@
 		return INTRO_TIPS[chosen];
 	}
 	let introTip = $state<{ title: string; artist: string; album: string }>(INTRO_TIPS[0]);
-	let introPhase = $state<'pending' | 'showing' | 'done'>('pending');
+	let introPhase = $state<'pending' | 'showing' | 'done'>(settings.disableIntro ? 'done' : 'pending');
 	let introProbeTimedOut = $state(false);
 	const introActive = $derived(introPhase === 'showing');
 
@@ -165,6 +165,11 @@
 			settings.disableIntro = force ?? !settings.disableIntro;
 			if (settings.disableIntro && introPhase !== 'done') {
 				introPhase = 'done';
+			}
+			const w = window as Window & { __FLOATING_LYRICS_DISABLE_INTRO__?: unknown };
+			if (w.__FLOATING_LYRICS_DISABLE_INTRO__ !== settings.disableIntro) {
+				w.__FLOATING_LYRICS_DISABLE_INTRO__ = settings.disableIntro;
+				void tauriInvoke('set_disable_tips_intro', { disabled: settings.disableIntro });
 			}
 			console.log(`Disable tips intro: ${settings.disableIntro ? 'ON' : 'OFF'}`);
 			return settings.disableIntro;
