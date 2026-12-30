@@ -24,7 +24,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager, Url, WebviewWindow, webview::PageLoadEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
@@ -388,6 +388,39 @@ pub(crate) fn restart_server(app: &AppHandle) {
     }
 }
 
+/// Refreshes both client and server release info whenever the tray menu is
+/// opened, using ETag conditional requests so unchanged checks are fast and
+/// do not burn GitHub API rate limits.
+pub(crate) fn refresh_updates_on_tray_open(app: AppHandle) {
+    if serverless_mode() {
+        return;
+    }
+    static LAST_REFRESH: Mutex<Option<Instant>> = Mutex::new(None);
+    const MIN_INTERVAL: Duration = Duration::from_secs(3);
+
+    if let Ok(mut last) = LAST_REFRESH.lock() {
+        if last.is_some_and(|prev| prev.elapsed() < MIN_INTERVAL) {
+            return;
+        }
+        *last = Some(Instant::now());
+    }
+
+    if updater::is_busy() && server::is_busy() {
+        return;
+    }
+
+    std::thread::spawn(move || {
+        let data_dir = app.path().app_data_dir().ok();
+        std::thread::scope(|scope| {
+            scope.spawn(|| updater::refresh_on_tray_open(&app));
+            if let Some(dir) = data_dir.as_deref() {
+                scope.spawn(move || server::refresh_on_tray_open(dir));
+            }
+        });
+        tray::update_version_status(&app);
+    });
+}
+
 /// Checks GitHub Releases for both a newer desktop client and a newer server
 /// release in parallel, applying any server update automatically and surfacing
 /// any newer client release in the tray.
@@ -414,12 +447,6 @@ pub(crate) fn spawn_manual_update_check(app: AppHandle) {
         tray::update_version_status(&app);
         let summary = format_manual_update_summary(&client_result, &server_result);
         tray::set_tooltip(&app, &summary);
-
-        if matches!(client_result, Ok(updater::ManualCheckOutcome::UpdateAvailable(_)))
-            && updater::auto_upgrade_enabled()
-        {
-            updater::spawn_silent_update(app);
-        }
     });
 }
 

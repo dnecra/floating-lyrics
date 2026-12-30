@@ -1,11 +1,12 @@
-//! Automatic background updater for the Windows desktop wrapper.
+//! Background update checker and manual NSIS installer launcher for the
+//! Windows desktop wrapper.
 //!
 //! On release builds, checks GitHub Releases (`dnecra/floating-lyrics`) for a
-//! newer `desktop-v*` release containing a Windows NSIS setup `.exe`, verifies
-//! size, SHA-256 digest (when provided by GitHub), and PE (`MZ`) header, then
-//! launches a detached PowerShell helper that waits for this process to exit,
-//! runs the installer silently (`/S`), deletes the downloaded setup `.exe`, and
-//! relaunches the upgraded app.
+//! newer `desktop-v*` release containing a Windows NSIS setup `.exe` and
+//! surfaces it in the system tray. When the user clicks the tray update entry,
+//! downloads and verifies the installer (size, SHA-256 digest when provided by
+//! GitHub, and PE `MZ` header), launches the NSIS wizard visibly, and exits so
+//! the installer can replace the binary cleanly.
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -32,9 +33,6 @@ const STARTUP_DELAY: Duration = Duration::from_secs(4);
 const API_TIMEOUT: Duration = Duration::from_secs(15);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(180);
 const MAX_INSTALLER_BYTES: u64 = 128 * 1024 * 1024;
-/// Minimum cooldown before re-attempting the exact same version if a previous
-/// silent install somehow failed to replace the binary.
-const RETRY_COOLDOWN_SECS: u64 = 15 * 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct SemVer(u64, u64, u64);
@@ -58,6 +56,7 @@ struct Release {
 
 #[derive(Debug, Clone, Deserialize)]
 struct ReleaseAsset {
+    #[cfg_attr(not(test), allow(dead_code))]
     id: u64,
     name: String,
     size: u64,
@@ -67,6 +66,7 @@ struct ReleaseAsset {
 
 #[derive(Debug, Clone)]
 struct DesktopRelease {
+    #[cfg_attr(not(test), allow(dead_code))]
     tag: String,
     version: SemVer,
     asset: ReleaseAsset,
@@ -86,12 +86,6 @@ enum LookupResult {
 struct UpdateState {
     #[serde(default)]
     etag: Option<String>,
-    #[serde(default)]
-    last_attempted_tag: Option<String>,
-    #[serde(default)]
-    last_attempted_asset_id: Option<u64>,
-    #[serde(default)]
-    last_attempted_at_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -209,6 +203,64 @@ fn set_failed() {
     });
 }
 
+/// Quietly checks GitHub Releases (with ETag `If-None-Match`) whenever the
+/// tray menu is opened. Never auto-installs or clobbers the tray label on
+/// transient network errors; immediately surfaces any newer client release as
+/// clickable `Update client to vX.Y.Z`.
+pub fn refresh_on_tray_open(app: &AppHandle) {
+    if crate::serverless_mode() || INSTALLING.load(Ordering::SeqCst) {
+        return;
+    }
+    let Some(current_version) = parse_semver(&app.package_info().version.to_string()) else {
+        return;
+    };
+    if CHECKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    struct CheckGuard;
+    impl Drop for CheckGuard {
+        fn drop(&mut self) {
+            CHECKING.store(false, Ordering::SeqCst);
+        }
+    }
+    let _guard = CheckGuard;
+
+    let Ok(data_dir) = app.path().app_data_dir() else {
+        return;
+    };
+
+    let mut state = load_state(&data_dir);
+    let lookup = match fetch_latest_desktop_release(API_BASE, state.etag.as_deref()) {
+        Ok(lookup) => lookup,
+        Err(err) => {
+            log_line(&data_dir, &format!("tray refresh check error: {err}"));
+            return;
+        }
+    };
+
+    match lookup {
+        LookupResult::NotModified => {}
+        LookupResult::NoDesktopRelease => {
+            clear_available();
+        }
+        LookupResult::Found { release, etag } => {
+            if release.version > current_version {
+                log_line(
+                    &data_dir,
+                    &format!("tray refresh found newer client {}", release.version),
+                );
+                record_available(&release);
+            } else {
+                if etag.is_some() && etag != state.etag {
+                    state.etag = etag;
+                    save_state(&data_dir, &state);
+                }
+                clear_available();
+            }
+        }
+    }
+}
+
 /// Immediately fetches GitHub Releases (bypassing ETag cache) to check for a
 /// newer desktop client release. Surfaces any newer version in the tray so the
 /// user can click to install it.
@@ -295,20 +347,19 @@ fn check_latest_manual(
     }
 }
 
-pub fn auto_upgrade_enabled() -> bool {
+/// Spawns a background check for a newer desktop client release.
+///
+/// Never downloads or installs automatically; when a newer release is found,
+/// it surfaces an `Update client to vX.Y.Z` item in the system tray for manual
+/// download and interactive NSIS installation.
+///
+/// Skipped in debug builds (unless `FLOATING_LYRICS_FORCE_UPDATE_CHECK=1`) and
+/// in `serverless` builds.
+pub fn spawn_background_check(app: AppHandle) {
     let forced = std::env::var("FLOATING_LYRICS_FORCE_UPDATE_CHECK")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
-    (!cfg!(debug_assertions) || forced) && !crate::serverless_mode()
-}
-
-/// Spawns a background check for a newer desktop client release.
-///
-/// Skipped in debug builds (unless `FLOATING_LYRICS_FORCE_UPDATE_CHECK=1`) and
-/// in `serverless` builds so dev runs and serverless installs are never
-/// overwritten unexpectedly.
-pub fn spawn_background_check(app: AppHandle) {
-    if !auto_upgrade_enabled() {
+    if (cfg!(debug_assertions) && !forced) || crate::serverless_mode() {
         return;
     }
 
@@ -324,14 +375,14 @@ pub fn spawn_background_check(app: AppHandle) {
         std::thread::sleep(STARTUP_DELAY);
         cleanup_old_installers(&data_dir);
 
-        if let Err(err) = check_and_upgrade(&app, &data_dir, API_BASE, current_version) {
+        if let Err(err) = check_for_available_release(&app, &data_dir, API_BASE, current_version) {
             log_line(&data_dir, &format!("update check error: {err}"));
-            eprintln!("client auto-update skipped: {err}");
+            eprintln!("client update check skipped: {err}");
         }
     });
 }
 
-fn check_and_upgrade(
+fn check_for_available_release(
     app: &AppHandle,
     data_dir: &Path,
     api_base: &str,
@@ -341,7 +392,6 @@ fn check_and_upgrade(
         return Ok(());
     }
     let mut state = load_state(data_dir);
-    let now = now_unix_secs();
 
     let lookup = fetch_latest_desktop_release(api_base, state.etag.as_deref())?;
     let (release, etag) = match lookup {
@@ -368,77 +418,25 @@ fn check_and_upgrade(
         return Ok(());
     }
 
-    if is_in_retry_cooldown(&state, &release.tag, release.asset.id, now) {
-        log_line(
-            data_dir,
-            &format!("{} in retry cooldown; skipping auto-install", release.version),
-        );
-        record_available(&release);
-        tray::set_tooltip(
-            app,
-            &format!("Client update {} available", release.version),
-        );
-        return Ok(());
-    }
-
-    // Surface the update in the tray immediately while running the silent auto-upgrade.
-    record_available(&release);
-    if INSTALLING.swap(true, Ordering::SeqCst) {
-        return Ok(());
-    }
-    struct InstallGuard;
-    impl Drop for InstallGuard {
-        fn drop(&mut self) {
-            INSTALLING.store(false, Ordering::SeqCst);
-        }
-    }
-    let _guard = InstallGuard;
-
     log_line(
         data_dir,
         &format!(
-            "upgrading {current_version} -> {} ({})",
+            "client update available: {current_version} -> {} ({})",
             release.version, release.asset.name
         ),
     );
-    set_status(|s| {
-        s.phase = Phase::Downloading;
-        s.download_percent = Some(0);
-    });
-    tray::set_tooltip(app, &format!("Downloading client update {}...", release.version));
-    let installer_path = match download_installer(data_dir, &release.asset) {
-        Ok(path) => path,
-        Err(err) => {
-            set_failed();
-            return Err(err);
-        }
-    };
-
-    state.last_attempted_tag = Some(release.tag.clone());
-    state.last_attempted_asset_id = Some(release.asset.id);
-    state.last_attempted_at_secs = Some(now);
-    save_state(data_dir, &state);
-
-    tray::set_tooltip(app, &format!("Installing client update {}...", release.version));
-    log_line(
-        data_dir,
-        &format!(
-            "launching silent upgrade helper for {}; exiting for upgrade",
-            installer_path.display()
-        ),
+    record_available(&release);
+    tray::set_tooltip(
+        app,
+        &format!("Client update {} available", release.version),
     );
-    if let Err(err) = launch_silent_upgrade_and_exit(app, &installer_path) {
-        set_failed();
-        return Err(err);
-    }
-
     Ok(())
 }
 
-/// Downloads the available NSIS installer (with live percentage in the tray)
-/// and runs the silent upgrade helper that waits for this app to exit, installs
-/// silently (`/S`), deletes the installer, and relaunches the upgraded app.
-pub fn spawn_silent_update(app: AppHandle) {
+/// Triggered when the user clicks the tray's client update item.
+/// Downloads the NSIS installer (with live percentage in the tray) and opens
+/// it visibly for manual installation, then exits so it can replace the app.
+pub fn spawn_interactive_update(app: AppHandle) {
     let Some(release) = AVAILABLE_RELEASE.lock().ok().and_then(|s| s.clone()) else {
         return;
     };
@@ -480,28 +478,25 @@ pub fn spawn_silent_update(app: AppHandle) {
             }
         };
 
-        let mut state = load_state(&data_dir);
-        state.last_attempted_tag = Some(release.tag.clone());
-        state.last_attempted_asset_id = Some(release.asset.id);
-        state.last_attempted_at_secs = Some(now_unix_secs());
-        save_state(&data_dir, &state);
-
         tray::set_tooltip(
             &app,
-            &format!("Installing client update {}...", release.version),
+            &format!("Opening installer for {}...", release.version),
         );
-        log_line(
-            &data_dir,
-            &format!(
-                "launching silent upgrade helper for {}; exiting for upgrade",
-                installer_path.display()
-            ),
-        );
-        if let Err(err) = launch_silent_upgrade_and_exit(&app, &installer_path) {
+        if let Err(err) = spawn_interactive_installer(&installer_path) {
             log_line(&data_dir, &format!("manual launch error: {err}"));
             set_failed();
             tray::set_tooltip(&app, &format!("Client update failed: {err}"));
+            return;
         }
+
+        log_line(
+            &data_dir,
+            &format!(
+                "launched interactive installer {}; exiting for upgrade",
+                installer_path.display()
+            ),
+        );
+        app.exit(0);
     });
 }
 
@@ -509,18 +504,6 @@ fn cleanup_old_installers(data_dir: &Path) {
     let dir = data_dir.join(UPDATES_DIR);
     if dir.exists() {
         let _ = fs::remove_dir_all(&dir);
-    }
-}
-
-fn is_in_retry_cooldown(state: &UpdateState, tag: &str, asset_id: u64, now_secs: u64) -> bool {
-    let same_target = state.last_attempted_tag.as_deref() == Some(tag)
-        && state.last_attempted_asset_id == Some(asset_id);
-    if !same_target {
-        return false;
-    }
-    match state.last_attempted_at_secs {
-        Some(prev) => now_secs.saturating_sub(prev) < RETRY_COOLDOWN_SECS,
-        None => false,
     }
 }
 
@@ -782,59 +765,29 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-fn ps_quote(path: &Path) -> String {
-    format!("'{}'", path.to_string_lossy().replace('\'', "''"))
-}
-
 #[cfg(windows)]
-fn launch_silent_upgrade_and_exit(app: &AppHandle, installer_path: &Path) -> Result<(), String> {
+fn spawn_interactive_installer(installer_path: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
+    use std::process::Command;
 
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
-    let current_exe = std::env::current_exe()
-        .map_err(|e| format!("failed to locate current executable: {e}"))?;
-    let pid = std::process::id();
-    let installer_ps = ps_quote(installer_path);
-    let exe_ps = ps_quote(&current_exe);
-
-    // Wait for this process to exit, run the NSIS installer silently (/S),
-    // clean up the downloaded setup exe, and relaunch the upgraded app.
-    let script = format!(
-        "try {{ Wait-Process -Id {pid} -Timeout 15 -ErrorAction SilentlyContinue }} catch {{}}; \
-         $p = Start-Process -FilePath {installer_ps} -ArgumentList '/S' -Wait -PassThru; \
-         Remove-Item -LiteralPath {installer_ps} -Force -ErrorAction SilentlyContinue; \
-         if (Test-Path -LiteralPath {exe_ps}) {{ Start-Process -FilePath {exe_ps} }}"
-    );
-
-    // Shut down the managed lyrics server before exiting so no child holds file locks.
+    // Shut down the managed lyrics server before upgrading so no child holds file locks.
     server::shutdown();
 
-    Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            &script,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+    // Launch visibly without `/S` so the user can step through the NSIS wizard.
+    Command::new(installer_path)
+        .args(["/UPDATE", "/R"])
+        .creation_flags(CREATE_NEW_PROCESS_GROUP)
         .spawn()
-        .map_err(|e| format!("failed to launch silent installer helper: {e}"))?;
+        .map_err(|e| format!("failed to launch installer {}: {e}", installer_path.display()))?;
 
-    app.exit(0);
     Ok(())
 }
 
 #[cfg(not(windows))]
-fn launch_silent_upgrade_and_exit(_app: &AppHandle, _installer_path: &Path) -> Result<(), String> {
-    Err("silent NSIS upgrades are only supported on Windows".to_string())
+fn spawn_interactive_installer(_installer_path: &Path) -> Result<(), String> {
+    Err("NSIS installer upgrades are only supported on Windows".to_string())
 }
 
 fn log_line(data_dir: &Path, message: &str) {
@@ -935,24 +888,6 @@ mod tests {
         assert_eq!(picked.tag, "desktop-v2.2.0");
         assert_eq!(picked.version, SemVer(2, 2, 0));
         assert_eq!(picked.asset.id, 5);
-    }
-
-    #[test]
-    fn retry_cooldown_prevents_immediate_reinstall_loop() {
-        let state = UpdateState {
-            etag: None,
-            last_attempted_tag: Some("desktop-v2.1.0".to_string()),
-            last_attempted_asset_id: Some(42),
-            last_attempted_at_secs: Some(1_000),
-        };
-        assert!(is_in_retry_cooldown(&state, "desktop-v2.1.0", 42, 1_100));
-        assert!(!is_in_retry_cooldown(
-            &state,
-            "desktop-v2.1.0",
-            42,
-            1_000 + RETRY_COOLDOWN_SECS
-        ));
-        assert!(!is_in_retry_cooldown(&state, "desktop-v2.2.0", 43, 1_100));
     }
 
     #[test]

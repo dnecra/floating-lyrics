@@ -4,7 +4,7 @@ use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 
 use tauri::{
     menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem},
-    tray::TrayIconBuilder,
+    tray::{MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager,
 };
 use tauri_plugin_opener::OpenerExt;
@@ -225,7 +225,16 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
     let mut tray = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("Floating Lyrics")
         .menu(&menu)
-        .on_menu_event(|app, event| handle_menu_event(app, event.id.as_ref()));
+        .on_menu_event(|app, event| handle_menu_event(app, event.id.as_ref()))
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button_state: MouseButtonState::Down,
+                ..
+            } = event
+            {
+                crate::refresh_updates_on_tray_open(tray.app_handle().clone());
+            }
+        });
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
     }
@@ -336,7 +345,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                 return;
             }
             if updater::has_update() {
-                updater::spawn_silent_update(app.clone());
+                updater::spawn_interactive_update(app.clone());
             } else if crate::serverless_mode() {
                 let app = app.clone();
                 std::thread::spawn(move || crate::restart_server(&app));

@@ -159,9 +159,160 @@
 	let bar: HTMLElement;
 	let dragging = $state(false);
 	let open = $state(false); // the controls are up (the width guide follows this)
+	// Active lyric feathered-circle backdrop geometry (viewport px), tracked to the
+	// actual rendered lyric bounds while the controls are visible.
+	let halo = $state<{ x: number; y: number; size: number } | null>(null);
+	let haloAnimated = $state(false);
 	// while a width handle is dragged, the bar hands its spot back to the song info
 	$effect.pre(() => {
 		visible = (open || forceVisible) && !dragging;
+	});
+
+	function measureLyricHalo() {
+		const region = document.querySelector<HTMLElement>('.deck:not([inert]) .lyric-region');
+		const stage = region?.closest<HTMLElement>('.lyric-container');
+		const guide = document.querySelector<HTMLElement>('.width-guide');
+		const vw = window.innerWidth;
+		const vh = window.innerHeight;
+		if (!vw || !vh) return;
+
+		let left: number;
+		let right: number;
+		let top: number;
+		let bottom: number;
+
+		const regionBox = region?.getBoundingClientRect();
+		const stageBox = stage?.getBoundingClientRect();
+		const dsTop = region?.dataset.top != null ? Number(region.dataset.top) : NaN;
+		const dsBottom = region?.dataset.bottom != null ? Number(region.dataset.bottom) : NaN;
+
+		if (
+			region &&
+			regionBox &&
+			stageBox &&
+			region.childElementCount > 0 &&
+			Number.isFinite(dsTop) &&
+			Number.isFinite(dsBottom) &&
+			dsBottom > dsTop
+		) {
+			top = stageBox.top + dsTop;
+			bottom = stageBox.top + dsBottom;
+
+			// Measure the actual horizontal span of the currently visible lyric words
+			// so the feathered circle stays centered on the real text even when the
+			// lyric column width is wider than the active lines.
+			let wordLeft = Infinity;
+			let wordRight = -Infinity;
+			const visibleLines = region.querySelectorAll<HTMLElement>(
+				".line[data-look='active']:not(.past-blank):not(.spent):not(.held), " +
+					".line[data-look='near']:not(.past-blank):not(.spent):not(.held), " +
+					".line[data-look='browsing']:not(.past-blank):not(.spent):not(.held)"
+			);
+			for (const line of visibleLines) {
+				const words = line.querySelectorAll<HTMLElement>('.word');
+				for (const w of words) {
+					const r = w.getBoundingClientRect();
+					if (r.width > 0 && r.height > 0) {
+						if (r.left < wordLeft) wordLeft = r.left;
+						if (r.right > wordRight) wordRight = r.right;
+					}
+				}
+			}
+			if (Number.isFinite(wordLeft) && Number.isFinite(wordRight) && wordRight > wordLeft) {
+				left = Math.max(regionBox.left, wordLeft);
+				right = Math.min(regionBox.right, wordRight);
+			} else {
+				left = regionBox.left;
+				right = regionBox.right;
+			}
+		} else if (guide) {
+			const g = guide.getBoundingClientRect();
+			left = g.left;
+			right = g.right;
+			const fallbackH = Math.min(240, g.height * 0.35);
+			if (vpos === 'top') {
+				top = g.top;
+				bottom = g.top + fallbackH;
+			} else if (vpos === 'center') {
+				top = vh / 2 - fallbackH / 2;
+				bottom = vh / 2 + fallbackH / 2;
+			} else {
+				bottom = g.bottom;
+				top = g.bottom - fallbackH;
+			}
+		} else {
+			return;
+		}
+
+		const cx = (left + right) / 2;
+		const cy = (top + bottom) / 2;
+		const w = Math.max(120, right - left);
+		const h = Math.max(80, bottom - top);
+		const size = Math.min(
+			Math.max(640, Math.hypot(w, h) * 2.2),
+			Math.max(vw * 1.15, vh * 1.35)
+		);
+		halo = { x: cx, y: cy, size };
+	}
+
+	$effect(() => {
+		const active = open || forceVisible;
+		if (!active) {
+			haloAnimated = false;
+			return;
+		}
+
+		let raf = 0;
+		const schedule = () => {
+			if (raf) return;
+			raf = requestAnimationFrame(() => {
+				raf = 0;
+				measureLyricHalo();
+			});
+		};
+
+		measureLyricHalo();
+		// Enable smooth gliding only after the initial snapped position has painted.
+		const enableAnimRaf = requestAnimationFrame(() => {
+			measureLyricHalo();
+			haloAnimated = true;
+		});
+
+		const win = bar?.closest<HTMLElement>('.window');
+		const mo = win ? new MutationObserver(schedule) : null;
+		if (win && mo) {
+			mo.observe(win, {
+				subtree: true,
+				childList: true,
+				attributes: true,
+				attributeFilter: ['data-top', 'data-bottom', 'data-look']
+			});
+		}
+
+		const ro = new ResizeObserver(schedule);
+		if (win) ro.observe(win);
+		const guide = document.querySelector<HTMLElement>('.width-guide');
+		if (guide) ro.observe(guide);
+
+		window.addEventListener('resize', schedule);
+		return () => {
+			cancelAnimationFrame(raf);
+			cancelAnimationFrame(enableAnimRaf);
+			mo?.disconnect();
+			ro.disconnect();
+			window.removeEventListener('resize', schedule);
+		};
+	});
+
+	$effect(() => {
+		const active = open || forceVisible;
+		void place;
+		void vpos;
+		void width;
+		void lyricMode;
+		if (!active) return;
+		const raf = requestAnimationFrame(() => measureLyricHalo());
+		return () => cancelAnimationFrame(raf);
 	});
 	let inside = false; // a mouse or pen is somewhere over the page
 	let hasFocus = false; // keyboard focus is on a control
@@ -585,8 +736,8 @@
 	{/if}
 </div>
 
-<!-- 7 feathered black circles anchored at each spot: the active spot grows to
-     frame the lyrics, and shrinks back to a button halo when leaving. -->
+<!-- Feathered black circle backdrops: 6 small halos behind inactive (+) anchor
+     buttons, plus 1 active halo positioned directly behind the actual lyrics. -->
 <div
 	class="anchor-backdrops"
 	data-visible={open || forceVisible}
@@ -596,6 +747,16 @@
 		{@const isActive = place === spot.place && vpos === spot.vpos}
 		<span class={`anchor-halo spot-${spot.id}`} data-active={isActive}></span>
 	{/each}
+	{#if halo}
+		<span
+			class="lyric-halo"
+			class:animated={haloAnimated && !dragging}
+			style:left={`${halo.x}px`}
+			style:top={`${halo.y}px`}
+			style:width={`${halo.size}px`}
+			style:height={`${halo.size}px`}
+		></span>
+	{/if}
 </div>
 
 <!-- Full-screen 7-spot (+) anchor picker -->
@@ -963,7 +1124,8 @@
 	.width-guide[data-vpos='center'] .edge::after { top: calc(50% - 18px); }
 	.edge:focus-visible::after { outline: 2px solid #fff; outline-offset: 2px; }
 
-	/* 7 feathered black circle backdrops: stay fixed at each anchor point; gently grow when active, shrink when left */
+	/* Feathered black circle backdrops: inactive halos sit behind each (+) button,
+	   while `.lyric-halo` tracks the actual rendered lyric bounds. */
 	.anchor-backdrops {
 		position: fixed;
 		inset: 0;
@@ -976,10 +1138,9 @@
 	.anchor-backdrops[data-visible='true'] {
 		opacity: 1;
 	}
-	.anchor-halo {
+	.anchor-halo,
+	.lyric-halo {
 		position: absolute;
-		width: max(108vw, 136vh);
-		height: max(108vw, 136vh);
 		translate: -50% -50%;
 		border-radius: 50%;
 		background: radial-gradient(
@@ -990,12 +1151,27 @@
 			rgba(0, 0, 0, 0.1) 76%,
 			transparent 100%
 		);
+	}
+	.anchor-halo {
+		width: max(108vw, 136vh);
+		height: max(108vw, 136vh);
 		transform: scale(0.18);
 		opacity: 0.82;
+		transition: opacity 0.24s ease, transform 0.24s ease;
 	}
 	.anchor-halo[data-active='true'] {
-		transform: scale(1);
+		transform: scale(0);
+		opacity: 0;
+	}
+	.lyric-halo {
 		opacity: 1;
+	}
+	.lyric-halo.animated {
+		transition:
+			left 0.45s cubic-bezier(0.22, 1, 0.36, 1),
+			top 0.45s cubic-bezier(0.22, 1, 0.36, 1),
+			width 0.45s cubic-bezier(0.22, 1, 0.36, 1),
+			height 0.45s cubic-bezier(0.22, 1, 0.36, 1);
 	}
 	.anchor-halo.spot-top-left { top: calc(21px + var(--dock-h) * 0.575); left: calc(21px + var(--dock-h) * 0.575); }
 	.anchor-halo.spot-top-center { top: calc(21px + var(--dock-h) * 0.575); left: 50%; }
@@ -1026,11 +1202,11 @@
 		height: calc(var(--dock-h) * 1.15);
 		padding: 0;
 		border-radius: 50%;
-		border: 1px solid rgba(255, 255, 255, 0.24);
-		background: rgba(16, 16, 16, 0.88);
-		color: rgba(255, 255, 255, 0.88);
-		opacity: 0.5;
-		box-shadow: 0 0 28px 10px rgba(0, 0, 0, 0.65);
+		border: 2px solid rgba(255, 255, 255, 0.5);
+		background: rgba(24, 24, 24, 0.5);
+		color: #fff;
+		opacity: 1;
+		box-shadow: 0 0 24px 8px rgba(0, 0, 0, 0.5);
 		cursor: pointer;
 		pointer-events: none;
 		-webkit-tap-highlight-color: transparent;
@@ -1040,6 +1216,10 @@
 			background 0.18s ease,
 			border-color 0.18s ease,
 			color 0.18s ease;
+	}
+	.anchor-btn svg {
+		stroke-width: 2.4;
+		filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.35));
 	}
 	.anchor-overlay[data-visible='true'] .anchor-btn:not([data-active='true']) {
 		pointer-events: auto;
@@ -1051,10 +1231,9 @@
 	}
 	.anchor-btn:hover:not(:disabled),
 	.anchor-btn:focus-visible:not(:disabled) {
-		background: rgba(56, 56, 56, 0.96);
-		border-color: rgba(255, 255, 255, 0.58);
+		background: rgba(56, 56, 56, 0.92);
+		border-color: rgba(255, 255, 255, 0.92);
 		color: #fff;
-		opacity: 1;
 		transform: scale(1.1);
 	}
 	.anchor-btn:active:not(:disabled) {
@@ -1087,6 +1266,7 @@
 		.lyric-control-close,
 		.anchor-backdrops,
 		.anchor-halo,
+		.lyric-halo,
 		.anchor-overlay,
 		.anchor-btn {
 			transition: none;

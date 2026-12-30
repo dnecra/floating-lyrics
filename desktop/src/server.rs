@@ -677,6 +677,40 @@ fn spawn_background_update_check(data_dir: PathBuf) {
     });
 }
 
+/// Quietly checks GitHub Releases (using ETag `If-None-Match`) when the tray
+/// menu is opened, downloading and applying any newer server release without
+/// flickering status or clobbering the tray on transient offline errors.
+pub fn refresh_on_tray_open(data_dir: &Path) {
+    if CHECKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    struct CheckGuard;
+    impl Drop for CheckGuard {
+        fn drop(&mut self) {
+            CHECKING.store(false, Ordering::SeqCst);
+        }
+    }
+    let _guard = CheckGuard;
+
+    let p = paths(data_dir);
+    if !p.exe.is_file() {
+        return;
+    }
+    match stage_update_inner(&p, API_BASE, false, true) {
+        Ok(Some(tag)) => {
+            let report = |message: &str, _visible: bool| eprintln!("{message}");
+            match restart_inner(data_dir, &report, false) {
+                Ok(()) => notify_restarted(),
+                Err(error) => eprintln!("could not apply server update {tag}: {error}"),
+            }
+        }
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("tray refresh server update check skipped: {error}");
+        }
+    }
+}
+
 /// Manually checks GitHub (bypassing ETag cache) for a newer server release,
 /// downloads and applies it immediately if found, and reloads the UI.
 pub fn check_for_updates_now(data_dir: &Path) -> Result<ManualCheckOutcome, String> {
@@ -703,7 +737,7 @@ pub fn check_for_updates_now(data_dir: &Path) -> Result<ManualCheckOutcome, Stri
         return Ok(ManualCheckOutcome::Updated(installed));
     }
 
-    match stage_update_inner(&p, API_BASE, true) {
+    match stage_update_inner(&p, API_BASE, true, false) {
         Ok(Some(tag)) => {
             restart_inner(data_dir, &report, false)?;
             notify_restarted();
@@ -730,15 +764,18 @@ pub fn check_for_updates_now(data_dir: &Path) -> Result<ManualCheckOutcome, Stri
 /// newer release next to the running exe without touching it.
 /// Returns the staged tag, if anything was newly staged.
 fn stage_update(p: &Paths, api_base: &str) -> Result<Option<String>, String> {
-    stage_update_inner(p, api_base, false)
+    stage_update_inner(p, api_base, false, false)
 }
 
 fn stage_update_inner(
     p: &Paths,
     api_base: &str,
     bypass_etag: bool,
+    quiet: bool,
 ) -> Result<Option<String>, String> {
-    set_phase(Phase::ResolvingLatest, None);
+    if !quiet {
+        set_phase(Phase::ResolvingLatest, None);
+    }
     let mut record = read_record(&p.record);
     let etag = if bypass_etag {
         None
@@ -1659,7 +1696,7 @@ mod tests {
         assert!(!p.staged.exists());
 
         // Manual check bypasses ETag and resolves against GitHub cleanly.
-        assert_eq!(stage_update_inner(&p, &base, true).unwrap(), None);
+        assert_eq!(stage_update_inner(&p, &base, true, false).unwrap(), None);
         assert!(!p.staged.exists());
     }
 
