@@ -17,6 +17,7 @@ mod server;
 mod settings;
 mod topmost;
 mod tray;
+mod updater;
 mod window;
 
 use std::net::{TcpStream, ToSocketAddrs};
@@ -261,6 +262,9 @@ fn main() {
             // Offload server boot / download / probing from the UI thread.
             let handle = app.handle().clone();
             std::thread::spawn(move || boot(&handle));
+
+            // Check GitHub Releases for a newer desktop client in the background.
+            updater::spawn_background_check(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
