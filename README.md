@@ -137,7 +137,7 @@ cargo tauri build
 ### Releases
 
 - **Server** ([`.github/workflows/release-server.yml`](.github/workflows/release-server.yml)): Triggered automatically by pushing a version tag (`v*`, e.g. `git tag v2.2.0 && git push origin v2.2.0`) or manually via **Actions → Release Server**. Marked as the **latest** release so the desktop app's auto-updater finds `floating-lyrics-server.exe`.
-- **Desktop client** ([`.github/workflows/release-desktop.yml`](.github/workflows/release-desktop.yml)): Triggered manually via **Actions → Release Desktop** with an optional `version` (defaults to `desktop/tauri.conf.json`) and `tag` (defaults to `desktop-v<version>`). Published with `make_latest: false` so it never overrides the latest server release.
+- **Desktop client** ([`.github/workflows/release-desktop.yml`](.github/workflows/release-desktop.yml)): Triggered manually via **Actions → Release Desktop** with an optional `version` (leave empty to auto-increment the latest `desktop-v*` patch version) and `tag` (defaults to `desktop-v<version>`). Published with `make_latest: false` so it never overrides the latest server release.
 
 </details>
 

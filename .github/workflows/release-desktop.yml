@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Desktop version (example: 2.1.0). Leave empty to use desktop/tauri.conf.json.'
+        description: 'Optional desktop version (example: 2.2.0). Leave empty to auto-increment the latest desktop-v* patch version (x.x.THIS).'
         required: false
         type: string
       tag:
@@ -32,6 +32,8 @@ jobs:
 
     steps:
     - uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
 
     - name: Determine desktop version and tag
       id: version
@@ -39,18 +41,46 @@ jobs:
         VERSION_INPUT: ${{ github.event.inputs.version }}
         TAG_INPUT: ${{ github.event.inputs.tag }}
       run: |
-        $ver = "$env:VERSION_INPUT".Trim().TrimStart('v')
-        if (-not $ver) {
+        $manualVer = "$env:VERSION_INPUT".Trim().TrimStart('v')
+        if ($manualVer) {
+          if ($manualVer -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Version '$manualVer' must look like 2.1.0"
+          }
+          $ver = $manualVer
+        } else {
           $conf = Get-Content -Raw desktop/tauri.conf.json | ConvertFrom-Json
-          $ver = "$($conf.version)".Trim()
-        }
-        if ($ver -notmatch '^\d+\.\d+\.\d+$') {
-          throw "Version '$ver' must look like 2.1.0"
+          $packageVersion = "$($conf.version)".Trim()
+          if ($packageVersion -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Could not read desktop version from desktop/tauri.conf.json"
+          }
+
+          $latestTag = git tag -l 'desktop-v*' --sort=-v:refname | Select-Object -First 1
+          if (-not $latestTag) {
+            $ver = $packageVersion
+          } elseif ($latestTag -notmatch '^desktop-v(\d+)\.(\d+)\.(\d+)$') {
+            throw "Latest desktop tag '$latestTag' is not in desktop-v<major>.<minor>.<patch> format"
+          } else {
+            # Auto-advance patch only (x.x.THIS).
+            $nextVersion = [version]::new([int]$matches[1], [int]$matches[2], [int]$matches[3] + 1)
+            if ([version]$packageVersion -gt $nextVersion) {
+              $ver = $packageVersion
+            } else {
+              $ver = "$($nextVersion.Major).$($nextVersion.Minor).$($nextVersion.Build)"
+            }
+          }
+
+          while (git tag -l "desktop-v$ver") {
+            $v = [version]$ver
+            $ver = "$($v.Major).$($v.Minor).$($v.Build + 1)"
+          }
         }
 
         $tag = "$env:TAG_INPUT".Trim()
         if (-not $tag) {
           $tag = "desktop-v$ver"
+        }
+        if (git tag -l $tag) {
+          Write-Host "Tag $tag already exists; the release step will update that release."
         }
 
         Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$ver" -Encoding ascii
