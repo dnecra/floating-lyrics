@@ -22,6 +22,8 @@ const RELEASE_REPO: &str = "floating-lyrics";
 const API_BASE: &str = "https://api.github.com";
 
 const UPDATES_DIR: &str = "client-updates";
+const LOGS_DIR: &str = "logs";
+const LOG_FILE: &str = "updater.log";
 const STATE_FILE: &str = "client-update.json";
 const STARTUP_DELAY: Duration = Duration::from_secs(4);
 const API_TIMEOUT: Duration = Duration::from_secs(15);
@@ -111,10 +113,11 @@ pub fn spawn_background_check(app: AppHandle) {
         let Ok(data_dir) = app.path().app_data_dir() else {
             return;
         };
-        cleanup_old_installers(&data_dir);
         std::thread::sleep(STARTUP_DELAY);
+        cleanup_old_installers(&data_dir);
 
         if let Err(err) = check_and_upgrade(&app, &data_dir, API_BASE, current_version) {
+            log_line(&data_dir, &format!("update check error: {err}"));
             eprintln!("client auto-update skipped: {err}");
         }
     });
@@ -131,11 +134,22 @@ fn check_and_upgrade(
 
     let lookup = fetch_latest_desktop_release(api_base, state.etag.as_deref())?;
     let (release, etag) = match lookup {
-        LookupResult::NotModified | LookupResult::NoDesktopRelease => return Ok(()),
+        LookupResult::NotModified => {
+            log_line(data_dir, &format!("current {current_version}: 304 Not Modified"));
+            return Ok(());
+        }
+        LookupResult::NoDesktopRelease => {
+            log_line(data_dir, &format!("current {current_version}: no desktop release found"));
+            return Ok(());
+        }
         LookupResult::Found { release, etag } => (release, etag),
     };
 
     if release.version <= current_version {
+        log_line(
+            data_dir,
+            &format!("current {current_version} is up to date (latest {})", release.version),
+        );
         if etag.is_some() && etag != state.etag {
             state.etag = etag;
             save_state(data_dir, &state);
@@ -144,6 +158,10 @@ fn check_and_upgrade(
     }
 
     if is_in_retry_cooldown(&state, &release.tag, release.asset.id, now) {
+        log_line(
+            data_dir,
+            &format!("{} in retry cooldown; skipping auto-install", release.version),
+        );
         tray::set_tooltip(
             app,
             &format!("Client update {} available", release.version),
@@ -151,8 +169,18 @@ fn check_and_upgrade(
         return Ok(());
     }
 
+    log_line(
+        data_dir,
+        &format!(
+            "upgrading {current_version} -> {} ({})",
+            release.version, release.asset.name
+        ),
+    );
     tray::set_tooltip(app, &format!("Downloading client update {}...", release.version));
     let installer_path = download_installer(data_dir, &release.asset)?;
+
+    tray::set_tooltip(app, &format!("Installing client update {}...", release.version));
+    spawn_silent_installer(&installer_path)?;
 
     if etag.is_some() {
         state.etag = etag;
@@ -161,9 +189,13 @@ fn check_and_upgrade(
     state.last_attempted_asset_id = Some(release.asset.id);
     state.last_attempted_at_secs = Some(now);
     save_state(data_dir, &state);
+    log_line(
+        data_dir,
+        &format!("launched silent installer {}; exiting for upgrade", installer_path.display()),
+    );
 
-    tray::set_tooltip(app, &format!("Installing client update {}...", release.version));
-    launch_silent_upgrade_and_exit(app, &installer_path)
+    app.exit(0);
+    Ok(())
 }
 
 fn cleanup_old_installers(data_dir: &Path) {
@@ -260,7 +292,7 @@ fn fetch_latest_desktop_release(
     api_base: &str,
     etag: Option<&str>,
 ) -> Result<LookupResult, String> {
-    let url = format!("{api_base}/repos/{RELEASE_OWNER}/{RELEASE_REPO}/releases?per_page=15");
+    let url = format!("{api_base}/repos/{RELEASE_OWNER}/{RELEASE_REPO}/releases?per_page=50");
     let mut request = api_agent()
         .get(&url)
         .header("Accept", "application/vnd.github+json");
@@ -432,59 +464,44 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-fn ps_quote(path: &Path) -> String {
-    format!("'{}'", path.to_string_lossy().replace('\'', "''"))
-}
-
 #[cfg(windows)]
-fn launch_silent_upgrade_and_exit(app: &AppHandle, installer_path: &Path) -> Result<(), String> {
+fn spawn_silent_installer(installer_path: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
 
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
-    let current_exe = std::env::current_exe()
-        .map_err(|e| format!("failed to locate current executable: {e}"))?;
-    let pid = std::process::id();
-    let installer_ps = ps_quote(installer_path);
-    let exe_ps = ps_quote(&current_exe);
-
-    // Wait for this process to exit, run the NSIS installer silently (/S),
-    // clean up the downloaded setup exe, and relaunch the upgraded app.
-    let script = format!(
-        "try {{ Wait-Process -Id {pid} -Timeout 15 -ErrorAction SilentlyContinue }} catch {{}}; \
-         $p = Start-Process -FilePath {installer_ps} -ArgumentList '/S' -Wait -PassThru; \
-         Remove-Item -LiteralPath {installer_ps} -Force -ErrorAction SilentlyContinue; \
-         if (Test-Path -LiteralPath {exe_ps}) {{ Start-Process -FilePath {exe_ps} }}"
-    );
-
-    // Shut down the managed lyrics server before exiting so no child holds file locks.
+    // Shut down the managed lyrics server before upgrading so no child holds file locks.
     server::shutdown();
 
-    Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            &script,
-        ])
+    // Tauri's NSIS installer natively supports:
+    //   /S      - silent install (also skips our interactive autostart prompt via IfSilent)
+    //   /UPDATE - upgrade in-place (preserves shortcuts/autostart, skips WebView2 re-check)
+    //   /R      - relaunch floating-lyrics.exe automatically after install succeeds
+    Command::new(installer_path)
+        .args(["/S", "/UPDATE", "/R"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        .creation_flags(CREATE_NEW_PROCESS_GROUP)
         .spawn()
-        .map_err(|e| format!("failed to launch silent installer helper: {e}"))?;
+        .map_err(|e| format!("failed to launch installer {}: {e}", installer_path.display()))?;
 
-    app.exit(0);
     Ok(())
 }
 
 #[cfg(not(windows))]
-fn launch_silent_upgrade_and_exit(_app: &AppHandle, _installer_path: &Path) -> Result<(), String> {
+fn spawn_silent_installer(_installer_path: &Path) -> Result<(), String> {
     Err("silent NSIS upgrades are only supported on Windows".to_string())
+}
+
+fn log_line(data_dir: &Path, message: &str) {
+    let dir = data_dir.join(LOGS_DIR);
+    let _ = fs::create_dir_all(&dir);
+    let path = dir.join(LOG_FILE);
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "[{}] {message}", now_unix_secs());
+    }
 }
 
 fn load_state(data_dir: &Path) -> UpdateState {

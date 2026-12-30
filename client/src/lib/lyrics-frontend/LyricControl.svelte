@@ -619,7 +619,6 @@
 			onclick={() => selectAnchor(spot.place, spot.vpos)}
 		>
 			<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11" /></svg>
-			<span class="anchor-label">{spot.label}</span>
 		</button>
 	{/each}
 </div>
@@ -1030,6 +1029,7 @@
 		border: 1px solid rgba(255, 255, 255, 0.24);
 		background: rgba(16, 16, 16, 0.88);
 		color: rgba(255, 255, 255, 0.88);
+		opacity: 0.5;
 		box-shadow: 0 0 28px 10px rgba(0, 0, 0, 0.65);
 		cursor: pointer;
 		pointer-events: none;
@@ -1049,10 +1049,12 @@
 		transform: scale(0.75);
 		pointer-events: none;
 	}
-	.anchor-btn:hover:not(:disabled) {
+	.anchor-btn:hover:not(:disabled),
+	.anchor-btn:focus-visible:not(:disabled) {
 		background: rgba(56, 56, 56, 0.96);
 		border-color: rgba(255, 255, 255, 0.58);
 		color: #fff;
+		opacity: 1;
 		transform: scale(1.1);
 	}
 	.anchor-btn:active:not(:disabled) {
@@ -1069,70 +1071,11 @@
 	.anchor-btn.spot-bottom-left { bottom: 21px; left: 21px; }
 	.anchor-btn.spot-bottom-center { bottom: 21px; left: 50%; translate: -50% 0; }
 	.anchor-btn.spot-bottom-right { bottom: 21px; right: 21px; }
-	.anchor-label {
-		position: absolute;
-		bottom: calc(100% + 10px);
-		left: 50%;
-		z-index: 5;
-		transform: translateX(-50%) translateY(4px);
-		padding: 3px 7px;
-		border-radius: 6px;
-		background: rgba(12, 12, 12, 0.98);
-		border: 1px solid rgba(255, 255, 255, 0.14);
-		color: rgba(255, 255, 255, 0.94);
-		font-size: 10px;
-		font-weight: 600;
-		white-space: nowrap;
-		opacity: 0;
-		pointer-events: none;
-		transition: opacity 0.15s, transform 0.15s;
-	}
-	.anchor-btn.spot-top-left .anchor-label,
-	.anchor-btn.spot-top-center .anchor-label,
-	.anchor-btn.spot-top-right .anchor-label {
-		bottom: auto;
-		top: calc(100% + 10px);
-		transform: translateX(-50%) translateY(-4px);
-	}
-	.anchor-btn.spot-top-left .anchor-label,
-	.anchor-btn.spot-bottom-left .anchor-label {
-		left: 0;
-		transform: translateY(4px);
-	}
-	.anchor-btn.spot-top-left .anchor-label {
-		transform: translateY(-4px);
-	}
-	.anchor-btn.spot-top-right .anchor-label,
-	.anchor-btn.spot-bottom-right .anchor-label {
-		left: auto;
-		right: 0;
-		transform: translateY(4px);
-	}
-	.anchor-btn.spot-top-right .anchor-label {
-		transform: translateY(-4px);
-	}
-	.anchor-btn:hover .anchor-label,
-	.anchor-btn:focus-visible .anchor-label {
-		opacity: 1;
-		transform: translateX(-50%) translateY(0);
-	}
-	.anchor-btn.spot-top-left:hover .anchor-label,
-	.anchor-btn.spot-bottom-left:hover .anchor-label,
-	.anchor-btn.spot-top-right:hover .anchor-label,
-	.anchor-btn.spot-bottom-right:hover .anchor-label,
-	.anchor-btn.spot-top-left:focus-visible .anchor-label,
-	.anchor-btn.spot-bottom-left:focus-visible .anchor-label,
-	.anchor-btn.spot-top-right:focus-visible .anchor-label,
-	.anchor-btn.spot-bottom-right:focus-visible .anchor-label {
-		transform: translateY(0);
-	}
-
 	@media (max-width: 640px) {
 		.lyric-control {
 			gap: 4px;
 		}
-		.label,
-		.anchor-label {
+		.label {
 			display: none;
 		}
 	}
@@ -1145,8 +1088,7 @@
 		.anchor-backdrops,
 		.anchor-halo,
 		.anchor-overlay,
-		.anchor-btn,
-		.anchor-label {
+		.anchor-btn {
 			transition: none;
 		}
 		.scroll-arrow { animation: none; }
