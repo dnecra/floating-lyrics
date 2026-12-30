@@ -3,8 +3,9 @@
 //! On release builds, checks GitHub Releases (`dnecra/floating-lyrics`) for a
 //! newer `desktop-v*` release containing a Windows NSIS setup `.exe`, verifies
 //! size, SHA-256 digest (when provided by GitHub), and PE (`MZ`) header, then
-//! runs the installer silently (`/S`) after this process exits and relaunches
-//! the upgraded app.
+//! launches a detached PowerShell helper that waits for this process to exit,
+//! runs the installer silently (`/S`), deletes the downloaded setup `.exe`, and
+//! relaunches the upgraded app.
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -294,16 +295,20 @@ fn check_latest_manual(
     }
 }
 
+pub fn auto_upgrade_enabled() -> bool {
+    let forced = std::env::var("FLOATING_LYRICS_FORCE_UPDATE_CHECK")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    (!cfg!(debug_assertions) || forced) && !crate::serverless_mode()
+}
+
 /// Spawns a background check for a newer desktop client release.
 ///
 /// Skipped in debug builds (unless `FLOATING_LYRICS_FORCE_UPDATE_CHECK=1`) and
 /// in `serverless` builds so dev runs and serverless installs are never
 /// overwritten unexpectedly.
 pub fn spawn_background_check(app: AppHandle) {
-    let forced = std::env::var("FLOATING_LYRICS_FORCE_UPDATE_CHECK")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
-    if (cfg!(debug_assertions) && !forced) || crate::serverless_mode() {
+    if !auto_upgrade_enabled() {
         return;
     }
 
@@ -376,7 +381,7 @@ fn check_and_upgrade(
         return Ok(());
     }
 
-    // Surface the update in the tray immediately while prioritizing silent auto-update.
+    // Surface the update in the tray immediately while running the silent auto-upgrade.
     record_available(&release);
     if INSTALLING.swap(true, Ordering::SeqCst) {
         return Ok(());
@@ -409,32 +414,31 @@ fn check_and_upgrade(
         }
     };
 
-    tray::set_tooltip(app, &format!("Installing client update {}...", release.version));
-    if let Err(err) = spawn_silent_installer(&installer_path) {
-        set_failed();
-        return Err(err);
-    }
-
-    if etag.is_some() {
-        state.etag = etag;
-    }
     state.last_attempted_tag = Some(release.tag.clone());
     state.last_attempted_asset_id = Some(release.asset.id);
     state.last_attempted_at_secs = Some(now);
     save_state(data_dir, &state);
+
+    tray::set_tooltip(app, &format!("Installing client update {}...", release.version));
     log_line(
         data_dir,
-        &format!("launched silent installer {}; exiting for upgrade", installer_path.display()),
+        &format!(
+            "launching silent upgrade helper for {}; exiting for upgrade",
+            installer_path.display()
+        ),
     );
+    if let Err(err) = launch_silent_upgrade_and_exit(app, &installer_path) {
+        set_failed();
+        return Err(err);
+    }
 
-    app.exit(0);
     Ok(())
 }
 
-/// Triggered when the user clicks the tray's client update item.
-/// Downloads the NSIS installer (with live percentage in the tray) and opens
-/// it visibly for semi-manual installation, then exits so it can replace the app.
-pub fn spawn_interactive_update(app: AppHandle) {
+/// Downloads the available NSIS installer (with live percentage in the tray)
+/// and runs the silent upgrade helper that waits for this app to exit, installs
+/// silently (`/S`), deletes the installer, and relaunches the upgraded app.
+pub fn spawn_silent_update(app: AppHandle) {
     let Some(release) = AVAILABLE_RELEASE.lock().ok().and_then(|s| s.clone()) else {
         return;
     };
@@ -476,30 +480,28 @@ pub fn spawn_interactive_update(app: AppHandle) {
             }
         };
 
-        tray::set_tooltip(
-            &app,
-            &format!("Opening installer for {}...", release.version),
-        );
-        if let Err(err) = spawn_interactive_installer(&installer_path) {
-            log_line(&data_dir, &format!("manual launch error: {err}"));
-            set_failed();
-            tray::set_tooltip(&app, &format!("Client update failed: {err}"));
-            return;
-        }
-
         let mut state = load_state(&data_dir);
         state.last_attempted_tag = Some(release.tag.clone());
         state.last_attempted_asset_id = Some(release.asset.id);
         state.last_attempted_at_secs = Some(now_unix_secs());
         save_state(&data_dir, &state);
+
+        tray::set_tooltip(
+            &app,
+            &format!("Installing client update {}...", release.version),
+        );
         log_line(
             &data_dir,
             &format!(
-                "launched interactive installer {}; exiting for upgrade",
+                "launching silent upgrade helper for {}; exiting for upgrade",
                 installer_path.display()
             ),
         );
-        app.exit(0);
+        if let Err(err) = launch_silent_upgrade_and_exit(&app, &installer_path) {
+            log_line(&data_dir, &format!("manual launch error: {err}"));
+            set_failed();
+            tray::set_tooltip(&app, &format!("Client update failed: {err}"));
+        }
     });
 }
 
@@ -780,60 +782,59 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
+fn ps_quote(path: &Path) -> String {
+    format!("'{}'", path.to_string_lossy().replace('\'', "''"))
+}
+
 #[cfg(windows)]
-fn spawn_silent_installer(installer_path: &Path) -> Result<(), String> {
+fn launch_silent_upgrade_and_exit(app: &AppHandle, installer_path: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
 
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
 
-    // Shut down the managed lyrics server before upgrading so no child holds file locks.
+    let current_exe = std::env::current_exe()
+        .map_err(|e| format!("failed to locate current executable: {e}"))?;
+    let pid = std::process::id();
+    let installer_ps = ps_quote(installer_path);
+    let exe_ps = ps_quote(&current_exe);
+
+    // Wait for this process to exit, run the NSIS installer silently (/S),
+    // clean up the downloaded setup exe, and relaunch the upgraded app.
+    let script = format!(
+        "try {{ Wait-Process -Id {pid} -Timeout 15 -ErrorAction SilentlyContinue }} catch {{}}; \
+         $p = Start-Process -FilePath {installer_ps} -ArgumentList '/S' -Wait -PassThru; \
+         Remove-Item -LiteralPath {installer_ps} -Force -ErrorAction SilentlyContinue; \
+         if (Test-Path -LiteralPath {exe_ps}) {{ Start-Process -FilePath {exe_ps} }}"
+    );
+
+    // Shut down the managed lyrics server before exiting so no child holds file locks.
     server::shutdown();
 
-    // Tauri's NSIS installer natively supports:
-    //   /S      - silent install (also skips our interactive autostart prompt via IfSilent)
-    //   /UPDATE - upgrade in-place (preserves shortcuts/autostart, skips WebView2 re-check)
-    //   /R      - relaunch floating-lyrics.exe automatically after install succeeds
-    Command::new(installer_path)
-        .args(["/S", "/UPDATE", "/R"])
+    Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &script,
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NEW_PROCESS_GROUP)
+        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
         .spawn()
-        .map_err(|e| format!("failed to launch installer {}: {e}", installer_path.display()))?;
+        .map_err(|e| format!("failed to launch silent installer helper: {e}"))?;
 
+    app.exit(0);
     Ok(())
 }
 
 #[cfg(not(windows))]
-fn spawn_silent_installer(_installer_path: &Path) -> Result<(), String> {
+fn launch_silent_upgrade_and_exit(_app: &AppHandle, _installer_path: &Path) -> Result<(), String> {
     Err("silent NSIS upgrades are only supported on Windows".to_string())
-}
-
-#[cfg(windows)]
-fn spawn_interactive_installer(installer_path: &Path) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-
-    // Shut down the managed lyrics server before upgrading so no child holds file locks.
-    server::shutdown();
-
-    // Launch visibly without `/S` so the user can step through the NSIS wizard.
-    Command::new(installer_path)
-        .args(["/UPDATE", "/R"])
-        .creation_flags(CREATE_NEW_PROCESS_GROUP)
-        .spawn()
-        .map_err(|e| format!("failed to launch installer {}: {e}", installer_path.display()))?;
-
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn spawn_interactive_installer(_installer_path: &Path) -> Result<(), String> {
-    Err("NSIS installer upgrades are only supported on Windows".to_string())
 }
 
 fn log_line(data_dir: &Path, message: &str) {

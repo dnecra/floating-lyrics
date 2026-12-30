@@ -414,6 +414,12 @@ pub(crate) fn spawn_manual_update_check(app: AppHandle) {
         tray::update_version_status(&app);
         let summary = format_manual_update_summary(&client_result, &server_result);
         tray::set_tooltip(&app, &summary);
+
+        if matches!(client_result, Ok(updater::ManualCheckOutcome::UpdateAvailable(_)))
+            && updater::auto_upgrade_enabled()
+        {
+            updater::spawn_silent_update(app);
+        }
     });
 }
 

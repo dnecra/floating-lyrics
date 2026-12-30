@@ -336,7 +336,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                 return;
             }
             if updater::has_update() {
-                updater::spawn_interactive_update(app.clone());
+                updater::spawn_silent_update(app.clone());
             } else if crate::serverless_mode() {
                 let app = app.clone();
                 std::thread::spawn(move || crate::restart_server(&app));
@@ -500,6 +500,7 @@ pub fn version_status_descriptor(
         client_status.current_version.as_str()
     };
     let client_ver = format_version(current);
+    let client_plain = client_ver.strip_prefix('v').unwrap_or(&client_ver);
     let serverless = crate::serverless_mode();
     let server_installed = server_status
         .installed_version
@@ -561,8 +562,11 @@ pub fn version_status_descriptor(
 
     if serverless {
         return match crate::serverless_target() {
-            Some(_) => (format!("Client {client_ver} · Serverless"), true),
-            None => (format!("Client {client_ver} · No server - retry"), true),
+            Some(_) => (format!("Serverless (on v.{client_plain})"), false),
+            None => (
+                format!("Serverless: no server - retry (on v.{client_plain})"),
+                true,
+            ),
         };
     }
 
@@ -570,13 +574,13 @@ pub fn version_status_descriptor(
         match (server_installed.as_deref(), server_latest.as_deref()) {
             (Some(installed), Some(latest)) if installed != latest => {
                 return (
-                    format!("Client {client_ver} · Server {installed} → {latest}"),
+                    format!("Server {installed} → {latest} (on v.{client_plain})"),
                     true,
                 );
             }
             (None, Some(latest)) => {
                 return (
-                    format!("Client {client_ver} · Server {latest} available"),
+                    format!("Server {latest} available (on v.{client_plain})"),
                     true,
                 );
             }
@@ -588,20 +592,20 @@ pub fn version_status_descriptor(
         || client_status.phase == updater::Phase::Failed
     {
         let label = match server_installed.as_deref() {
-            Some(installed) => format!("Client {client_ver} · Server {installed} (retry update)"),
+            Some(installed) => format!("Server {installed} - retry (on v.{client_plain})"),
             None if server_status.phase == server::Phase::Failed => {
-                format!("Client {client_ver} · Retry server download")
+                format!("Retry server download (on v.{client_plain})")
             }
-            None => format!("Client {client_ver} · Check failed (retry)"),
+            None => format!("Check failed - retry (on v.{client_plain})"),
         };
         return (label, true);
     }
 
     let label = match server_installed.as_deref() {
-        Some(installed) => format!("Client {client_ver} · Server {installed}"),
-        None => format!("Client {client_ver} · Check for updates"),
+        Some(installed) => format!("Server {installed} (on v.{client_plain})"),
+        None => format!("Server unknown (on v.{client_plain})"),
     };
-    (label, true)
+    (label, false)
 }
 
 #[cfg(test)]
@@ -628,14 +632,16 @@ mod tests {
     }
 
     #[test]
-    fn merges_idle_client_and_server_versions_and_stays_clickable() {
+    fn merges_idle_client_and_server_versions_as_disabled_grey_label() {
         if crate::serverless_mode() {
             return;
         }
-        let (label, enabled) =
-            version_status_descriptor(&idle_server(Some("v2.1.0"), Some("v2.1.0")), &idle_client("2.0.5"));
-        assert_eq!(label, "Client v2.0.5 · Server v2.1.0");
-        assert!(enabled);
+        let (label, enabled) = version_status_descriptor(
+            &idle_server(Some("v2.1.0"), Some("v2.1.0")),
+            &idle_client("2.0.5"),
+        );
+        assert_eq!(label, "Server v2.1.0 (on v.2.0.5)");
+        assert!(!enabled);
     }
 
     #[test]
