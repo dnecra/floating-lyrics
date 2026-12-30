@@ -49,6 +49,9 @@
 		holdFromWrapper = false;
 		void tauriInvoke('close_lyric_control');
 	};
+	const quitApp = () => {
+		void tauriInvoke('quit_app');
+	};
 
 	// 5-second startup tip inside SongInfo on page load, ONLY when no media is
 	// currently playing on SMTC. Picks a random tip different from the previous load.
@@ -476,6 +479,8 @@
 			forceVisible={holdControls}
 			showClose={lyricControlLatched}
 			{closeLyricControl}
+			showQuitApp={embedded}
+			{quitApp}
 			{hasSubs}
 			onFontStep={(steps) => settings.stepFont(steps)}
 			bind:lyricAnimation={settings.lyricAnimation}

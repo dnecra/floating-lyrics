@@ -44,6 +44,9 @@
 		/** Shows the bare X close icon on the outer end while Lyric Control is latched from the tray. */
 		showClose?: boolean;
 		closeLyricControl?: () => void;
+		/** Shows the top-right "Close App" button when running inside the Tauri desktop wrapper. */
+		showQuitApp?: boolean;
+		quitApp?: () => void;
 		hasSubs?: boolean;
 		lyricAnimation?: LyricAnimation;
 		lyricMode?: LyricMode;
@@ -64,6 +67,8 @@
 		forceVisible = false,
 		showClose = false,
 		closeLyricControl = () => {},
+		showQuitApp = false,
+		quitApp = () => {},
 		hasSubs = false,
 		lyricAnimation = $bindable<LyricAnimation>('bounce'),
 		lyricMode = $bindable<LyricMode>('scroll'),
@@ -162,7 +167,6 @@
 	// Active lyric feathered-circle backdrop geometry (viewport px), tracked to the
 	// actual rendered lyric bounds while the controls are visible.
 	let halo = $state<{ x: number; y: number; size: number } | null>(null);
-	let haloAnimated = $state(false);
 	// while a width handle is dragged, the bar hands its spot back to the song info
 	$effect.pre(() => {
 		visible = (open || forceVisible) && !dragging;
@@ -249,18 +253,15 @@
 		const w = Math.max(120, right - left);
 		const h = Math.max(80, bottom - top);
 		const size = Math.min(
-			Math.max(640, Math.hypot(w, h) * 2.2),
-			Math.max(vw * 1.15, vh * 1.35)
+			Math.max(760, Math.hypot(w, h) * 2.6),
+			Math.max(vw * 1.35, vh * 1.55)
 		);
 		halo = { x: cx, y: cy, size };
 	}
 
 	$effect(() => {
 		const active = open || forceVisible;
-		if (!active) {
-			haloAnimated = false;
-			return;
-		}
+		if (!active) return;
 
 		let raf = 0;
 		const schedule = () => {
@@ -272,11 +273,7 @@
 		};
 
 		measureLyricHalo();
-		// Enable smooth gliding only after the initial snapped position has painted.
-		const enableAnimRaf = requestAnimationFrame(() => {
-			measureLyricHalo();
-			haloAnimated = true;
-		});
+		schedule();
 
 		const win = bar?.closest<HTMLElement>('.window');
 		const mo = win ? new MutationObserver(schedule) : null;
@@ -297,7 +294,6 @@
 		window.addEventListener('resize', schedule);
 		return () => {
 			cancelAnimationFrame(raf);
-			cancelAnimationFrame(enableAnimRaf);
 			mo?.disconnect();
 			ro.disconnect();
 			window.removeEventListener('resize', schedule);
@@ -364,7 +360,7 @@
 	// to the buttons counts too, so the pointer can travel there without losing them.
 	const REACH = 24; // px of slack around the region
 	function overRegion(e: PointerEvent): boolean {
-		if (e.target instanceof Element && e.target.closest('.ctl-item, .lyric-control-close, .edge, .font-rail, .anchor-btn')) return true;
+		if (e.target instanceof Element && e.target.closest('.ctl-item, .lyric-control-close, .edge, .font-rail, .anchor-btn, .quit-app-btn')) return true;
 		const region = document.querySelector<HTMLElement>('.deck:not([inert]) .lyric-region');
 		const box = region?.getBoundingClientRect();
 		let area: { left: number; right: number; top: number; bottom: number };
@@ -750,7 +746,6 @@
 	{#if halo}
 		<span
 			class="lyric-halo"
-			class:animated={haloAnimated && !dragging}
 			style:left={`${halo.x}px`}
 			style:top={`${halo.y}px`}
 			style:width={`${halo.size}px`}
@@ -767,6 +762,23 @@
 	role="group"
 	aria-label="Lyrics anchor positions"
 >
+	{#if showQuitApp}
+		<button
+			class="quit-app-btn"
+			class:at-top-left={place === 'right' && vpos === 'top'}
+			type="button"
+			disabled={!visible}
+			tabindex={visible ? 0 : -1}
+			aria-label="Close App"
+			title="Close App"
+			onclick={(e) => {
+				e.stopPropagation();
+				quitApp();
+			}}
+		>
+			Close App
+		</button>
+	{/if}
 	{#each ANCHOR_SPOTS as spot (spot.id)}
 		{@const isActive = place === spot.place && vpos === spot.vpos}
 		<button
@@ -1142,22 +1154,22 @@
 	.lyric-halo {
 		position: absolute;
 		translate: -50% -50%;
-		border-radius: 50%;
 		background: radial-gradient(
-			circle,
-			rgba(0, 0, 0, 0.9) 0%,
-			rgba(0, 0, 0, 0.72) 24%,
-			rgba(0, 0, 0, 0.36) 50%,
-			rgba(0, 0, 0, 0.1) 76%,
+			circle closest-side,
+			rgba(0, 0, 0, 0.86) 0%,
+			rgba(0, 0, 0, 0.64) 18%,
+			rgba(0, 0, 0, 0.36) 36%,
+			rgba(0, 0, 0, 0.16) 54%,
+			rgba(0, 0, 0, 0.055) 72%,
+			rgba(0, 0, 0, 0.012) 86%,
 			transparent 100%
 		);
 	}
 	.anchor-halo {
 		width: max(108vw, 136vh);
 		height: max(108vw, 136vh);
-		transform: scale(0.18);
+		transform: scale(0.22);
 		opacity: 0.82;
-		transition: opacity 0.24s ease, transform 0.24s ease;
 	}
 	.anchor-halo[data-active='true'] {
 		transform: scale(0);
@@ -1166,20 +1178,13 @@
 	.lyric-halo {
 		opacity: 1;
 	}
-	.lyric-halo.animated {
-		transition:
-			left 0.45s cubic-bezier(0.22, 1, 0.36, 1),
-			top 0.45s cubic-bezier(0.22, 1, 0.36, 1),
-			width 0.45s cubic-bezier(0.22, 1, 0.36, 1),
-			height 0.45s cubic-bezier(0.22, 1, 0.36, 1);
-	}
-	.anchor-halo.spot-top-left { top: calc(21px + var(--dock-h) * 0.575); left: calc(21px + var(--dock-h) * 0.575); }
-	.anchor-halo.spot-top-center { top: calc(21px + var(--dock-h) * 0.575); left: 50%; }
-	.anchor-halo.spot-top-right { top: calc(21px + var(--dock-h) * 0.575); left: calc(100% - 21px - var(--dock-h) * 0.575); }
+	.anchor-halo.spot-top-left { top: calc(21px + var(--dock-h) * 0.4025); left: calc(21px + var(--dock-h) * 0.4025); }
+	.anchor-halo.spot-top-center { top: calc(21px + var(--dock-h) * 0.4025); left: 50%; }
+	.anchor-halo.spot-top-right { top: calc(21px + var(--dock-h) * 0.4025); left: calc(100% - 21px - var(--dock-h) * 0.4025); }
 	.anchor-halo.spot-middle-center { top: 50%; left: 50%; }
-	.anchor-halo.spot-bottom-left { top: calc(100% - 21px - var(--dock-h) * 0.575); left: calc(21px + var(--dock-h) * 0.575); }
-	.anchor-halo.spot-bottom-center { top: calc(100% - 21px - var(--dock-h) * 0.575); left: 50%; }
-	.anchor-halo.spot-bottom-right { top: calc(100% - 21px - var(--dock-h) * 0.575); left: calc(100% - 21px - var(--dock-h) * 0.575); }
+	.anchor-halo.spot-bottom-left { top: calc(100% - 21px - var(--dock-h) * 0.4025); left: calc(21px + var(--dock-h) * 0.4025); }
+	.anchor-halo.spot-bottom-center { top: calc(100% - 21px - var(--dock-h) * 0.4025); left: 50%; }
+	.anchor-halo.spot-bottom-right { top: calc(100% - 21px - var(--dock-h) * 0.4025); left: calc(100% - 21px - var(--dock-h) * 0.4025); }
 
 	/* Full-screen 7-spot (+) anchor overlay */
 	.anchor-overlay {
@@ -1198,13 +1203,13 @@
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		width: calc(var(--dock-h) * 1.15);
-		height: calc(var(--dock-h) * 1.15);
+		width: calc(var(--dock-h) * 0.805);
+		height: calc(var(--dock-h) * 0.805);
 		padding: 0;
 		border-radius: 50%;
-		border: 2px solid rgba(255, 255, 255, 0.5);
-		background: rgba(24, 24, 24, 0.5);
-		color: #fff;
+		border: 0.75px solid color-mix(in srgb, var(--ink) 50%, transparent);
+		background: color-mix(in srgb, var(--text-bg, #181818) 50%, transparent);
+		color: var(--ink);
 		opacity: 1;
 		box-shadow: 0 0 24px 8px rgba(0, 0, 0, 0.5);
 		cursor: pointer;
@@ -1218,8 +1223,10 @@
 			color 0.18s ease;
 	}
 	.anchor-btn svg {
+		width: clamp(11px, 0.72vw, 13px);
+		height: clamp(11px, 0.72vw, 13px);
 		stroke-width: 2.4;
-		filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.35));
+		filter: drop-shadow(0 0 4px color-mix(in srgb, var(--ink) 35%, transparent));
 	}
 	.anchor-overlay[data-visible='true'] .anchor-btn:not([data-active='true']) {
 		pointer-events: auto;
@@ -1231,16 +1238,16 @@
 	}
 	.anchor-btn:hover:not(:disabled),
 	.anchor-btn:focus-visible:not(:disabled) {
-		background: rgba(56, 56, 56, 0.92);
-		border-color: rgba(255, 255, 255, 0.92);
-		color: #fff;
+		background: color-mix(in srgb, var(--text-bg, #282828) 92%, var(--ink) 8%);
+		border-color: var(--ink);
+		color: var(--ink);
 		transform: scale(1.1);
 	}
 	.anchor-btn:active:not(:disabled) {
 		transform: scale(0.94);
 	}
 	.anchor-btn:focus-visible {
-		outline: 2px solid rgba(255, 255, 255, 0.8);
+		outline: 2px solid color-mix(in srgb, var(--ink) 80%, transparent);
 		outline-offset: 2px;
 	}
 	.anchor-btn.spot-top-left { top: 21px; left: 21px; }
@@ -1250,6 +1257,59 @@
 	.anchor-btn.spot-bottom-left { bottom: 21px; left: 21px; }
 	.anchor-btn.spot-bottom-center { bottom: 21px; left: 50%; translate: -50% 0; }
 	.anchor-btn.spot-bottom-right { bottom: 21px; right: 21px; }
+
+	/* Semi-transparent red "Close App" pill beside the top-right (+) position icon */
+	.quit-app-btn {
+		position: absolute;
+		top: 21px;
+		right: calc(21px + var(--dock-h) * 0.805 + 10px);
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		height: calc(var(--dock-h) * 0.805);
+		padding: 0 12px;
+		border-radius: 999px;
+		border: 0.75px solid rgba(220, 68, 68, 0.55);
+		background: rgba(145, 22, 22, 0.56);
+		color: rgba(255, 255, 255, 0.94);
+		font: inherit;
+		font-size: clamp(10px, 0.68vw, 12px);
+		font-weight: 600;
+		letter-spacing: -0.01em;
+		line-height: 1;
+		white-space: nowrap;
+		box-shadow: 0 0 20px 6px rgba(0, 0, 0, 0.45);
+		cursor: pointer;
+		pointer-events: none;
+		-webkit-tap-highlight-color: transparent;
+		transition:
+			opacity 0.2s ease,
+			transform 0.18s ease,
+			background 0.18s ease,
+			border-color 0.18s ease,
+			color 0.18s ease;
+	}
+	.quit-app-btn.at-top-left {
+		right: auto;
+		left: calc(21px + var(--dock-h) * 0.805 + 10px);
+	}
+	.anchor-overlay[data-visible='true'] .quit-app-btn {
+		pointer-events: auto;
+	}
+	.quit-app-btn:hover:not(:disabled),
+	.quit-app-btn:focus-visible:not(:disabled) {
+		background: rgba(180, 26, 26, 0.82);
+		border-color: rgba(245, 96, 96, 0.88);
+		color: #fff;
+		transform: scale(1.04);
+	}
+	.quit-app-btn:active:not(:disabled) {
+		transform: scale(0.95);
+	}
+	.quit-app-btn:focus-visible {
+		outline: 2px solid rgba(235, 84, 84, 0.85);
+		outline-offset: 2px;
+	}
 	@media (max-width: 640px) {
 		.lyric-control {
 			gap: 4px;
@@ -1268,7 +1328,8 @@
 		.anchor-halo,
 		.lyric-halo,
 		.anchor-overlay,
-		.anchor-btn {
+		.anchor-btn,
+		.quit-app-btn {
 			transition: none;
 		}
 		.scroll-arrow { animation: none; }

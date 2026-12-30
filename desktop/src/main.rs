@@ -301,7 +301,8 @@ fn main() {
             tray::set_lyrics_window_hidden,
             tray::close_lyric_control,
             tray::set_disable_hover_hide,
-            tray::set_disable_tips_intro
+            tray::set_disable_tips_intro,
+            tray::quit_app
         ])
         .build(tauri::generate_context!())
         .expect("error while building the application");

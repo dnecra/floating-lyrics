@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-disable-tips-intro"
+description = "Enables the set_disable_tips_intro command without any pre-configured scope."
+commands.allow = ["set_disable_tips_intro"]
+
+[[permission]]
+identifier = "deny-set-disable-tips-intro"
+description = "Denies the set_disable_tips_intro command without any pre-configured scope."
+commands.deny = ["set_disable_tips_intro"]

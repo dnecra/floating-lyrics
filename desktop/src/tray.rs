@@ -458,6 +458,13 @@ pub fn close_lyric_control(app: AppHandle) {
     crate::set_lyric_control_latched(&app, false);
 }
 
+/// Exits the Tauri desktop wrapper (and shuts down the managed server via
+/// `RunEvent::Exit`) when triggered from the Lyric Control overlay.
+#[tauri::command]
+pub fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
 /// Syncs "Disable hide on hover" from the lyrics page (e.g. automatically
 /// enabled when lyric width exceeds 50% and disabled below 50%).
 #[tauri::command]

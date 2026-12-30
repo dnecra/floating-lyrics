@@ -19,6 +19,8 @@
     "allow-update-layout-container-bounds",
     "allow-set-lyrics-window-hidden",
     "allow-close-lyric-control",
-    "allow-set-disable-hover-hide"
+    "allow-set-disable-hover-hide",
+    "allow-set-disable-tips-intro",
+    "allow-quit-app"
   ]
 }

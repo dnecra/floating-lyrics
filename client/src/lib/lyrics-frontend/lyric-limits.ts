@@ -9,7 +9,7 @@
 
 // ── font size (px) ──────────────────────────────────────────────────────────
 export const FONT_SIZE_DEFAULT = 32;
-export const FONT_SIZE_MIN = 28;
+export const FONT_SIZE_MIN = 20;
 export const FONT_SIZE_MAX = 128;
 /** One mouse-wheel notch. */
 export const FONT_SIZE_STEP = 4;
@@ -31,7 +31,7 @@ export const WIDTH_MAX = 100;
 //
 //   width      10%          →          100%
 //   max font   36                      128  (FONT_SIZE_MAX)
-//   min font   28 (FONT_SIZE_MIN)      40
+//   min font   20 (FONT_SIZE_MIN)      28
 //
 // Keep MAX_AT_MIN_WIDTH above the default size at the default width, and
 // MIN_AT_MAX_WIDTH below it, so the defaults always sit inside their own bounds.
@@ -39,7 +39,7 @@ export const WIDTH_MAX = 100;
 // The wheel can detach the font size from these bounds (it then only respects
 // FONT_SIZE_MIN/MAX) until the container width is changed again.
 export const MAX_FONT_AT_MIN_WIDTH = 36;
-export const MIN_FONT_AT_MAX_WIDTH = 40;
+export const MIN_FONT_AT_MAX_WIDTH = 28;
 
 export type FontBounds = { min: number; max: number };
 

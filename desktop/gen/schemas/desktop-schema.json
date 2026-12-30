@@ -351,10 +351,22 @@
           "markdownDescription": "Enables the close_lyric_control command without any pre-configured scope."
         },
         {
+          "description": "Enables the quit_app command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-quit-app",
+          "markdownDescription": "Enables the quit_app command without any pre-configured scope."
+        },
+        {
           "description": "Enables the set_disable_hover_hide command without any pre-configured scope.",
           "type": "string",
           "const": "allow-set-disable-hover-hide",
           "markdownDescription": "Enables the set_disable_hover_hide command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_disable_tips_intro command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-disable-tips-intro",
+          "markdownDescription": "Enables the set_disable_tips_intro command without any pre-configured scope."
         },
         {
           "description": "Enables the set_lyrics_window_hidden command without any pre-configured scope.",
@@ -375,10 +387,22 @@
           "markdownDescription": "Denies the close_lyric_control command without any pre-configured scope."
         },
         {
+          "description": "Denies the quit_app command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-quit-app",
+          "markdownDescription": "Denies the quit_app command without any pre-configured scope."
+        },
+        {
           "description": "Denies the set_disable_hover_hide command without any pre-configured scope.",
           "type": "string",
           "const": "deny-set-disable-hover-hide",
           "markdownDescription": "Denies the set_disable_hover_hide command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_disable_tips_intro command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-disable-tips-intro",
+          "markdownDescription": "Denies the set_disable_tips_intro command without any pre-configured scope."
         },
         {
           "description": "Denies the set_lyrics_window_hidden command without any pre-configured scope.",
