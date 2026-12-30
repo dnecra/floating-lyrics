@@ -52,18 +52,19 @@
 
 	// 3-second startup tip inside SongInfo on page load, ONLY when no media is
 	// currently playing on SMTC. Picks a random tip different from the previous load.
-	const INTRO_MS = 3000;
+	const INTRO_MS = 5000;
 	const INTRO_PROBE_MS = 500;
 	const LAST_TIP_KEY = 'floatingLyricsLastTip';
-	const INTRO_TIPS: readonly { artist: string; album: string }[] = [
-		{ artist: 'You can change font size by scrolling!', album: 'press Alt+Shift+F' },
-		{ artist: 'You can toggle lyric controls from tray menu!', album: 'check Tray Menu' },
-		{ artist: 'Save some CPU usage by disabling Blur & Fancy Animation', album: 'check Tray Menu' },
-		{ artist: 'You can customize lyric display to match your preference!', album: 'press Alt+Shift+F' },
-		{ artist: 'Lyrics not correct?, you can change it!', album: 'check Tray Menu' },
-		{ artist: 'Dont like the karaoke lines? you can disable it!', album: 'check Tray Menu' }
+	const INTRO_TIPS: readonly { title: string; artist: string; album: string }[] = [
+		{ title: 'Lyric too small? change font size by scrolling!', artist: 'Tips', album: 'press Alt+Shift+F' },
+		{ title: 'You can change lyric width from lyric control!', artist: 'Tips', album: 'press Alt+Shift+F' },
+		{ title: 'You can toggle lyric controls from tray menu!', artist: 'Tips', album: 'check Tray Menu' },
+		{ title: 'Save some CPU usage by disabling Blur & Fancy Animation', artist: 'Tips', album: 'check Tray Menu' },
+		{ title: 'You can customize lyric display to match your preference!', artist: 'Tips', album: 'press Alt+Shift+F' },
+		{ title: 'Lyrics not correct?, you can change it!', artist: 'Tips', album: 'check Tray Menu' },
+		{ title: 'Dont like the karaoke lines? you can disable it!', artist: 'Tips', album: 'check Tray Menu' }
 	];
-	function pickRandomTip(): { artist: string; album: string } {
+	function pickRandomTip(): { title: string; artist: string; album: string } {
 		let last = -1;
 		try {
 			const stored = Number(localStorage.getItem(LAST_TIP_KEY));
@@ -77,7 +78,7 @@
 		} catch {}
 		return INTRO_TIPS[chosen];
 	}
-	let introTip = $state<{ artist: string; album: string }>(INTRO_TIPS[0]);
+	let introTip = $state<{ title: string; artist: string; album: string }>(INTRO_TIPS[0]);
 	let introPhase = $state<'pending' | 'showing' | 'done'>('pending');
 	let introProbeTimedOut = $state(false);
 	const introActive = $derived(introPhase === 'showing');
@@ -421,7 +422,7 @@
 			vpos={settings.verticalPosition}
 			away={controlsOpen}
 			showAlbum={settings.showAlbum}
-			intro={introActive ? { title: 'Tips!', artist: introTip.artist, album: introTip.album } : null}
+			intro={introActive ? introTip : null}
 		/>
 
 		<LyricControl
