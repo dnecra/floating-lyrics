@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { animate, stagger } from 'motion';
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
+	import { cubicIn, cubicOut } from 'svelte/easing';
+	import { fly } from 'svelte/transition';
 	import { clampWidth as limitWidth, WIDTH_DEFAULT, WIDTH_MAX, WIDTH_MIN } from './lyric-limits';
 	import {
 		BACKGROUND_PRESETS,
@@ -9,6 +11,7 @@
 		LYRIC_ANIMATIONS,
 		LYRIC_FONTS,
 		LYRIC_MODES,
+		FONT_FAMILY_CSS,
 		FONT_FAMILY_NAMES,
 		ROMANIZATION_MODES,
 		nextInCycle
@@ -84,6 +87,11 @@
 		{ id: 'bottom-right', label: 'Bottom right', place: 'right', vpos: 'bottom' }
 	];
 
+	const MODE_LABELS: Record<LyricMode, string> = {
+		scroll: 'Scroll',
+		focus: 'Focus',
+		single: 'Single'
+	};
 	const ANIMATION_LABELS: Record<LyricAnimation, string> = {
 		bounce: 'word bounce',
 		wave: 'tilt wave',
@@ -95,6 +103,50 @@
 		half: 'half',
 		solid: 'solid'
 	};
+
+	// Smoothly animates an auto-fit pill text slot whenever its displayed label changes.
+	function smoothWidth(node: HTMLElement, value: string) {
+		let last = value;
+		let lastWidth = 0;
+		let anim: Animation | undefined;
+		const readMeasure = () => {
+			const measure = node.querySelector<HTMLElement>('.pill-measure');
+			return measure ? measure.getBoundingClientRect().width : node.scrollWidth;
+		};
+		const observer = new ResizeObserver(() => {
+			if (anim?.playState !== 'running') {
+				const w = node.getBoundingClientRect().width;
+				if (w > 0) lastWidth = w;
+			}
+		});
+		observer.observe(node);
+		return {
+			update(next: string) {
+				if (next === last) return;
+				last = next;
+				if (calm()) {
+					lastWidth = readMeasure();
+					return;
+				}
+				const from =
+					anim?.playState === 'running' ? node.getBoundingClientRect().width : lastWidth;
+				anim?.cancel();
+				void tick().then(() => {
+					const to = readMeasure();
+					lastWidth = to;
+					if (!(from > 0) || !(to > 0) || Math.abs(to - from) < 0.5) return;
+					anim = node.animate([{ width: `${from}px` }, { width: `${to}px` }], {
+						duration: 280,
+						easing: 'cubic-bezier(0.22, 1, 0.36, 1)'
+					});
+				});
+			},
+			destroy() {
+				observer.disconnect();
+				anim?.cancel();
+			}
+		};
+	}
 
 	function selectAnchor(nextPlace: Place, nextVpos: VerticalPlace) {
 		place = nextPlace;
@@ -402,18 +454,24 @@
 		{@render closeButton()}
 	{/if}
 
-	<!-- Lyric Mode: scroll / focus (Apple Music scale) / single spotlight line -->
-	<button class="ctl-item" type="button" onclick={() => (lyricMode = nextInCycle(LYRIC_MODES, lyricMode))} aria-label={`Lyric mode: ${lyricMode}`}>
-		<svg viewBox="0 0 20 20" aria-hidden="true">
-			{#if lyricMode === 'single'}
-				<path d="M3 6V3h3M14 3h3v3M17 14v3h-3M6 17H3v-3" class="dim" /><path d="M6.5 10h7" />
-			{:else if lyricMode === 'focus'}
-				<path d="M6 5h8M6 15h8" class="dim" /><path d="M3 10h14" />
-			{:else}
-				<path d="M3 5h6M3 10h6M3 15h6" /><path d="M14.5 15V5M12 7.5 14.5 5 17 7.5" class="dim" />
-			{/if}
-		</svg>
-		<span class="label">Mode · {lyricMode}</span>
+	<!-- Lyric Mode: auto-fit pill showing Scroll / Focus / Single -->
+	<button
+		class="ctl-item pill"
+		type="button"
+		onclick={() => (lyricMode = nextInCycle(LYRIC_MODES, lyricMode))}
+		aria-label={`Mode: ${MODE_LABELS[lyricMode]}`}
+	>
+		<span class="pill-text-slot" use:smoothWidth={MODE_LABELS[lyricMode]}>
+			<span class="pill-measure" aria-hidden="true">{MODE_LABELS[lyricMode]}</span>
+			{#key lyricMode}
+				<span
+					class="pill-text"
+					in:fly={{ y: calm() ? 0 : 7, duration: calm() ? 0 : 200, easing: cubicOut }}
+					out:fly={{ y: calm() ? 0 : -7, duration: calm() ? 0 : 140, easing: cubicIn }}
+				>{MODE_LABELS[lyricMode]}</span>
+			{/key}
+		</span>
+		<span class="label">Mode</span>
 	</button>
 
 	<!-- Animation Preset: bounce / wave / slide / none -->
@@ -458,15 +516,28 @@
 		<span class="label">Translation · {hasSubs ? romanizationMode : 'unavailable'}</span>
 	</button>
 
-	<!-- Font Family -->
+	<!-- Font Family: auto-fit pill showing active font name -->
 	<button
-		class="ctl-item"
+		class="ctl-item pill font-pill"
 		type="button"
 		onclick={() => (fontFamily = nextInCycle(LYRIC_FONTS, fontFamily))}
 		aria-label={`Font: ${FONT_FAMILY_NAMES[fontFamily]}`}
 	>
-		<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 7V5h9v2M10 5v10M8 15h4" /></svg>
-		<span class="label">Font · {FONT_FAMILY_NAMES[fontFamily]}</span>
+		<span
+			class="pill-text-slot"
+			style:font-family={FONT_FAMILY_CSS[fontFamily]}
+			use:smoothWidth={FONT_FAMILY_NAMES[fontFamily]}
+		>
+			<span class="pill-measure" aria-hidden="true">{FONT_FAMILY_NAMES[fontFamily]}</span>
+			{#key fontFamily}
+				<span
+					class="pill-text"
+					in:fly={{ y: calm() ? 0 : 7, duration: calm() ? 0 : 200, easing: cubicOut }}
+					out:fly={{ y: calm() ? 0 : -7, duration: calm() ? 0 : 140, easing: cubicIn }}
+				>{FONT_FAMILY_NAMES[fontFamily]}</span>
+			{/key}
+		</span>
+		<span class="label">Font</span>
 	</button>
 
 	<!-- Font Weight: stepped visual gauge -->
@@ -663,6 +734,37 @@
 		background: rgba(255, 255, 255, 0.16);
 		border-color: rgba(255, 255, 255, 0.45);
 		color: #fff;
+	}
+	.ctl-item.pill {
+		width: auto;
+		min-width: calc(var(--dock-h) * 1.1);
+		padding: 0 13px;
+		border-radius: 999px;
+		font-size: clamp(11px, 0.72vw, 13px);
+		font-weight: 600;
+		letter-spacing: -0.01em;
+		line-height: 1;
+	}
+	.pill-text-slot {
+		position: relative;
+		display: inline-grid;
+		place-items: center;
+		height: 1.45em;
+		overflow: hidden;
+		pointer-events: none;
+	}
+	.pill-measure {
+		grid-area: 1 / 1;
+		visibility: hidden;
+		white-space: nowrap;
+		padding: 0 1px;
+	}
+	.pill-text {
+		position: absolute;
+		inset: 0;
+		display: grid;
+		place-items: center;
+		white-space: nowrap;
 	}
 	/* one icon system: 20px grid, one size, one stroke, one faded tone */
 	svg {
